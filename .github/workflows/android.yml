@@ -37,6 +37,13 @@ jobs:
           mkdir -p "$dest"
           unzip -q -j templates.tpz 'templates/android_*' templates/version.txt -d "$dest"
 
+      # Keeps one debug key across builds so updates install over the old app and keep the save.
+      # GitHub drops a cache after 7 days without use; the secret below is the permanent option.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/debug.keystore
+          key: afterlife-debug-keystore-v1
+
       - name: Configure Android SDK and signing key
         env:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
@@ -45,8 +52,8 @@ jobs:
           key="$RUNNER_TEMP/debug.keystore"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$key"
-          else
-            echo "::warning::No DEBUG_KEYSTORE_BASE64 secret. Using a one-off key; uninstall the old APK before installing a new build."
+          elif [ ! -s "$key" ]; then
+            echo "::warning::New signing key. Uninstall any older APK before installing this build."
             keytool -genkeypair -keystore "$key" -storepass android -keypass android \
               -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"

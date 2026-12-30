@@ -718,7 +718,9 @@ func god_menu() -> void:
 		["Create", create_menu], ["Time", time_menu], ["Weather", weather_menu], ["Powers", power_menu],
 		["People", people_menu], ["Miracles", miracle_menu], ["Erase", func(): begin_tool("erase", "Tap anything to erase it")],
 		["Move", func(): begin_tool("move", "Tap a creation, then tap where it goes")],
-		["Undo", undo], ["Reset world", confirm_reset],
+		["Undo", undo], ["Reset world", confirm_reset], ["God World", func():
+			save_game()
+			get_tree().change_scene_to_file("res://planet.tscn")],
 		["Photo mode", func():
 			hud.close_panel()
 			hud.set_hidden(true)], ["Back to me", end_sky_view]], 4)

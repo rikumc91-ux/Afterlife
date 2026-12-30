@@ -1,6 +1,12 @@
-AFTERLIFE 3.0 (Godot 4.7)
+AFTERLIFE 4.0 (Godot 4.7)
 
-PLAY
+GOD WORLD (opens first)
+Press CREATE PEOPLE and tap land. They gather, build and advance from the Stone Age to the
+Future Age. Drag to spin the planet, pinch to zoom. God powers: forests, animals, rain,
+blessings, moving people, raising and sinking land, lightning, meteors, volcanoes.
+Menu > Neon City opens the city game. Code: scripts/planet.gd
+
+NEON CITY
 Drag the left side to walk, drag the right side to look, pinch to zoom.
 The big button changes with what is near you: Talk, Shop, Race, Dance and more.
 Follow the gold marker. "Quests" shows your journal.

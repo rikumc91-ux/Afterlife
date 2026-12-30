@@ -3,7 +3,7 @@ config_version=5
 [application]
 config/name="AFTERLIFE"
 boot_splash/bg_color=Color(0.08, 0.063, 0.2, 1)
-run/main_scene="res://main.tscn"
+run/main_scene="res://planet.tscn"
 config/icon="res://icon.svg"
 
 [display]

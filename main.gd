@@ -6,6 +6,7 @@ const Avatar = preload("res://scripts/avatar.gd")
 const World = preload("res://scripts/world.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Sfx = preload("res://scripts/sfx.gd")
+const God = preload("res://scripts/god.gd")
 
 const SAVE = "user://save.json"
 const HOME = World.HOME
@@ -22,13 +23,13 @@ const PEOPLE = {
 	"kai": ["Kai", Vector3(20, 0, 6), {"body": 1, "hair": 4, "style": 2, "acc": 4}, ["Think you're quick? Prove it."]],
 	"dj": ["DJ Pulse", Vector3(27.2, 1.0, 29.5), {"body": 3, "hair": 6, "style": 4, "acc": 2, "skin": 4}, ["Feel that bass?"]],
 }
-const CHATTER = ["Nice night. They all are.", "Have you tried the Pulse Club?", "I swear the fountain talks.", "Nova knows more than she says.", "The corners of the city hold old beacons.", "Rex just restocked the aquariums.", "Kai has never lost a race. Allegedly.", "I came for a day. That was a century ago."]
+const CHATTER = ["Creator! You made all this.", "Have you tried the Pulse Club?", "I swear the fountain talks.", "Nova knows more than she says.", "The corners of the city hold old beacons.", "Rex just restocked the aquariums.", "Kai has never lost a race. Allegedly.", "I came for a day. That was a century ago."]
 const STAR_SPOTS = [Vector3(-30, 0, 30), Vector3(-40, 0, -25), Vector3(-18, 0, -25), Vector3(3, 0, -40), Vector3(31, 0, -38), Vector3(41, 0, 3), Vector3(33, 0, 33), Vector3(3, 0, 40), Vector3(-41, 0, 8), Vector3(19, 0, -22)]
 const SHARD_SPOTS = [Vector3(-28, 0, 24), Vector3(32, 0, 38), Vector3(31, 0, -26)]
 const FLOWER_SPOTS = [Vector3(-31, 0, 14), Vector3(-11, 0, 12), Vector3(-12, 0, 31), Vector3(-32, 0, 35), Vector3(-25, 0, 27)]
 const RACE_POINTS = [Vector3(24, 0, 2), Vector3(38, 0, 2), Vector3(38, 0, -11), Vector3(2, 0, -11), Vector3(2, 0, -24), Vector3(-30, 0, -2), Vector3(-6, 0, 24), Vector3(2, 0, 12), Vector3(20, 0, 6)]
 
-var data := {"name": "", "body": 0, "legs": 4, "hair": 0, "style": 0, "skin": 0, "acc": 0, "credits": 30, "mission": 0, "shards": [], "flowers": [], "beacons": [], "stars": [], "items": [], "owned": ["Sofa", "Table"], "outfits": [0], "best": 0, "best_race": 0.0, "best_beat": 0, "secret": false, "muted": false}
+var data := {"name": "", "body": 0, "legs": 4, "hair": 0, "style": 0, "skin": 0, "acc": 0, "credits": 30, "mission": 0, "shards": [], "flowers": [], "beacons": [], "stars": [], "items": [], "owned": ["Sofa", "Table"], "outfits": [0], "best": 0, "best_race": 0.0, "best_beat": 0, "secret": false, "muted": false, "creations": [], "erased": [], "hour": 0.0, "weather": "Clear", "flows": false}
 
 var world: Node3D
 var hud: CanvasLayer
@@ -68,6 +69,19 @@ var beat_showing := false
 var beat_round := 0
 var beat_buttons := []
 
+var god: Node3D
+var tool := ""
+var carried: Dictionary = {}
+var flying := false
+var sky_view := false
+var sky_focus := Vector3.ZERO
+var rise := false
+var sink := false
+var super_speed := false
+var moon_gravity := false
+var giant := 1.0
+var tap_start := {}
+
 # ---------- setup ----------
 func _ready() -> void:
 	load_game()
@@ -90,6 +104,22 @@ func _ready() -> void:
 		hud.say("Sound off" if data.muted else "Sound on", 2.0)
 		save_game())
 	hud.started.connect(begin)
+	god = God.new()
+	god.world = world
+	god.sfx = sfx
+	add_child(god)
+	for c in data.creations:
+		if c is Array and c.size() >= 6:
+			god.create(str(c[0]), Vector3(c[1], c[2], c[3]), c[4], c[5])
+	for id in data.erased:
+		world.erase(str(id))
+	world.set_hour(data.hour)
+	god.set_weather(data.weather)
+	god.time_flows = data.flows
+	hud.open_god.connect(god_menu)
+	hud.tool_done.connect(end_tool)
+	hud.ascend.connect(func(on): rise = on)
+	hud.descend.connect(func(on): sink = on)
 	build_player()
 	build_people()
 	for entry in data.items:
@@ -109,7 +139,7 @@ func begin(player_name: String) -> void:
 	data.name = player_name
 	playing = true
 	sfx.play("win")
-	hud.say("Welcome, %s. Follow the gold marker. Drag left to walk, right to look." % player_name, 6.0)
+	hud.say("Welcome, Creator %s. This world is yours. Press GOD to shape it." % player_name, 6.0)
 	save_game()
 
 func build_player() -> void:
@@ -341,7 +371,7 @@ func interact() -> void:
 	var c = context()
 	sfx.play("click")
 	if c[1] is Dictionary:
-		hud.show_panel("Citizen", c[1].line, [])
+		hud.show_panel("Citizen", "Creator %s... %s" % [data.name, c[1].line], [])
 		return
 	var id: String = c[1]
 	if npcs.has(id):
@@ -679,10 +709,212 @@ func finish_beat() -> void:
 	hud.show_panel("Off beat", "You cleared %d rounds and earned %d credits." % [reached, reached * 5], [["Try again", start_beat]])
 	save_game()
 
+# ---------- the Creator ----------
+func god_menu() -> void:
+	if not playing:
+		return
+	cancel_game()
+	hud.show_panel("Creator %s" % data.name, "Your world. What shall happen?", [
+		["Create", create_menu], ["Time", time_menu], ["Weather", weather_menu], ["Powers", power_menu],
+		["People", people_menu], ["Miracles", miracle_menu], ["Erase", func(): begin_tool("erase", "Tap anything to erase it")],
+		["Move", func(): begin_tool("move", "Tap a creation, then tap where it goes")],
+		["Undo", undo], ["Reset world", confirm_reset],
+		["Photo mode", func():
+			hud.close_panel()
+			hud.set_hidden(true)], ["Back to me", end_sky_view]], 4)
+
+func create_menu() -> void:
+	var entries = []
+	for kind in God.CREATIONS:
+		entries.append([kind, func(): begin_tool(kind, "Tap the ground to create: " + kind)])
+	hud.show_panel("Create", "%d of %d creations" % [god.creations.size(), God.MAX_CREATIONS], entries, 5)
+
+func time_menu() -> void:
+	var entries = []
+	for t in [["Sunrise", 6.0], ["Noon", 12.0], ["Sunset", 18.0], ["Midnight", 0.0]]:
+		entries.append([t[0], func():
+			world.set_hour(t[1])
+			save_game()])
+	entries.append(["Stop time" if god.time_flows else "Let time flow", func():
+		god.time_flows = not god.time_flows
+		save_game()
+		time_menu()])
+	entries.append(["Back", god_menu])
+	hud.show_panel("Command the sun", "", entries, 4)
+
+func weather_menu() -> void:
+	var entries = []
+	for w in God.WEATHERS:
+		entries.append([w, func():
+			god.set_weather(w)
+			save_game()])
+	entries.append(["Back", god_menu])
+	hud.show_panel("Command the sky", "", entries, 4)
+
+func power_menu() -> void:
+	var entries = [
+		["Fly: " + ("ON" if flying else "off"), func():
+			flying = not flying
+			vertical = 0.0
+			power_menu()],
+		["Sky view: " + ("ON" if sky_view else "off"), func():
+			if sky_view:
+				end_sky_view()
+			else:
+				sky_view = true
+				sky_focus = Vector3(player.position.x, 0, player.position.z)
+				arm.rotation.x = -0.95
+				zoom = 3.0
+			power_menu()],
+		["Super speed: " + ("ON" if super_speed else "off"), func():
+			super_speed = not super_speed
+			power_menu()],
+		["Moon jump: " + ("ON" if moon_gravity else "off"), func():
+			moon_gravity = not moon_gravity
+			power_menu()],
+		["Grow", func(): resize(1.5)], ["Shrink", func(): resize(1.0 / 1.5)], ["Normal size", func(): resize(1.0 / giant)],
+		["Back", god_menu]]
+	hud.show_panel("Your powers", "", entries, 4)
+
+func resize(factor: float) -> void:
+	giant = clamp(giant * factor, 0.3, 8.0)
+	player.scale = Vector3.ONE * giant
+	god.burst(player.position + Vector3(0, giant, 0), Color("ffd54f"), 50)
+	sfx.play("win")
+
+func people_menu() -> void:
+	var entries = []
+	for m in [["Wander", "wander"], ["Follow me", "follow"], ["Dance!", "dance"], ["Freeze", "freeze"]]:
+		entries.append([m[0], func():
+			god.people_mode = m[1]
+			hud.close_panel()])
+	entries.append(["Back", god_menu])
+	hud.show_panel("Command your people", "Applies to people you create.", entries, 4)
+
+func miracle_menu() -> void:
+	hud.show_panel("Miracles", "", [
+		["Fireworks", func():
+			hud.close_panel()
+			god.fireworks(player.position)],
+		["Lightning", func(): begin_tool("lightning", "Tap to strike")],
+		["Meteor", func(): begin_tool("meteor", "Tap to call a meteor")],
+		["Back", god_menu]], 4)
+
+func confirm_reset() -> void:
+	hud.show_panel("Reset the world?", "Removes everything you created and restores what you erased.", [["Yes, reset", func():
+		god.clear_creations()
+		world.restore_all()
+		data.erased = []
+		save_game()
+		hud.close_panel()], ["Back", god_menu]])
+
+func begin_tool(value: String, hint: String) -> void:
+	tool = value
+	carried = {}
+	hud.close_panel()
+	hud.tool_label.text = hint
+	hud.tool_bar.visible = true
+
+func end_tool() -> void:
+	tool = ""
+	carried = {}
+	hud.tool_bar.visible = false
+
+func end_sky_view() -> void:
+	sky_view = false
+	zoom = 1.0
+	arm.rotation.x = -0.42
+	hud.close_panel()
+
+func undo() -> void:
+	if god.creations.is_empty():
+		hud.say("Nothing to undo.", 2.0)
+		return
+	god.remove(god.creations.back())
+	save_game()
+
+# The point in the world under a screen position, or null when the tap hits the sky.
+func tapped_point(screen: Vector2):
+	var from = camera.project_ray_origin(screen)
+	var dir = camera.project_ray_normal(screen)
+	var query = PhysicsRayQueryParameters3D.create(from, from + dir * 400.0, 1, [player.get_rid()])
+	var hit = get_world_3d().direct_space_state.intersect_ray(query)
+	if hit and hit.normal.y > 0.7:
+		return hit.position
+	return Plane(Vector3.UP, 0.0).intersects_ray(from, dir)
+
+# The creation or city object drawn closest to the tap.
+func pick(screen: Vector2) -> Dictionary:
+	var best := {}
+	var reach := 110.0
+	var candidates = []
+	for e in god.creations:
+		candidates.append({"entry": e, "pos": e.node.global_position})
+	if tool == "erase":
+		for id in world.erasables:
+			if world.erasables[id].visible:
+				candidates.append({"city": id, "pos": world.erasables[id].global_position})
+	for c in candidates:
+		for height in [0.3, 2.0, 5.0]:
+			var p = c.pos + Vector3(0, height, 0)
+			if camera.is_position_behind(p):
+				continue
+			var d = camera.unproject_position(p).distance_to(screen)
+			if d < reach:
+				reach = d
+				best = c
+	return best
+
+func use_tool(screen: Vector2) -> void:
+	if tool == "erase":
+		var found = pick(screen)
+		if found.has("entry"):
+			god.remove(found.entry)
+		elif found.has("city"):
+			god.burst(found.pos + Vector3(0, 3, 0), Color("b388ff"), 120)
+			world.erase(found.city)
+			data.erased.append(found.city)
+		else:
+			return
+		sfx.play("boom")
+		save_game()
+		return
+	if tool == "move" and carried.is_empty():
+		var found = pick(screen)
+		if found.has("entry"):
+			carried = found.entry
+			hud.tool_label.text = "Now tap where the %s goes" % carried.kind
+			sfx.play("click")
+		return
+	var point = tapped_point(screen)
+	if point == null:
+		return
+	match tool:
+		"move":
+			carried.home = point
+			carried.node.position = point
+			carried = {}
+			hud.tool_label.text = "Tap a creation, then tap where it goes"
+		"lightning":
+			god.lightning(point)
+		"meteor":
+			god.meteor(point)
+		_:
+			if not god.create(tool, point, randf() * TAU):
+				hud.say("The world is full. Erase something first.")
+				return
+			god.burst(point + Vector3(0, 1, 0), Color("ffd54f"), 45, 6.0)
+	sfx.play("coin")
+	save_game()
+
 # ---------- input ----------
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		if hud and hud.panel.visible:
+		if hud and not hud.root.visible:
+			hud.set_hidden(false)
+		elif tool != "":
+			end_tool()
+		elif hud and hud.panel.visible:
 			hud.close_panel()
 		else:
 			save_game()
@@ -695,6 +927,10 @@ func _unhandled_input(e: InputEvent) -> void:
 		return
 	if e is InputEventScreenTouch:
 		if e.pressed:
+			if not hud.root.visible:
+				hud.set_hidden(false)
+				return
+			tap_start[e.index] = [e.position, clock]
 			touches[e.index] = e.position
 			if move_id == -1 and e.position.x < get_viewport().get_visible_rect().size.x * 0.45:
 				move_id = e.index
@@ -704,6 +940,10 @@ func _unhandled_input(e: InputEvent) -> void:
 			elif look_id == -1:
 				look_id = e.index
 		else:
+			var start = tap_start.get(e.index)
+			tap_start.erase(e.index)
+			if tool != "" and start != null and start[0].distance_to(e.position) < 18.0 and clock - start[1] < 0.5:
+				use_tool(e.position)
 			touches.erase(e.index)
 			if e.index == move_id:
 				move_id = -1
@@ -723,10 +963,10 @@ func _unhandled_input(e: InputEvent) -> void:
 			var old = before[keys[0]].distance_to(before[keys[1]])
 			var now = touches[keys[0]].distance_to(touches[keys[1]])
 			if now > 1.0:
-				zoom = clamp(zoom * old / now, 0.55, 1.7)
+				zoom = clamp(zoom * old / now, 0.55, 5.0 if sky_view else 2.2)
 		elif e.index == look_id:
 			yaw_node.rotation.y -= e.relative.x * 0.006
-			arm.rotation.x = clamp(arm.rotation.x - e.relative.y * 0.004, -1.15, -0.08)
+			arm.rotation.x = clamp(arm.rotation.x - e.relative.y * 0.004, -1.4, 0.15)
 
 # ---------- loop ----------
 func _physics_process(delta: float) -> void:
@@ -737,16 +977,27 @@ func _physics_process(delta: float) -> void:
 		v = Vector2.ZERO
 	v = v.limit_length(1.0)
 	var speed = 11.0 if game == "race" else 7.5
+	if super_speed:
+		speed *= 2.5
 	var dir = Vector3(v.x, 0, v.y).rotated(Vector3.UP, yaw_node.rotation.y)
-	if player.is_on_floor():
-		vertical = 9.0 if want_jump and playing else -0.5
+	if sky_view:
+		sky_focus += dir * 14.0 * zoom * delta
+		sky_focus.x = clamp(sky_focus.x, -60.0, 60.0)
+		sky_focus.z = clamp(sky_focus.z, -60.0, 60.0)
+		dir = Vector3.ZERO
+	if flying:
+		var lift = float(rise or Input.is_physical_key_pressed(KEY_SPACE)) - float(sink)
+		vertical = lift * 10.0
+	elif player.is_on_floor():
+		vertical = (16.0 if moon_gravity else 9.0) if want_jump and playing else -0.5
 		if vertical > 0.0:
 			sfx.play("jump")
 	else:
-		vertical -= 24.0 * delta
+		vertical -= (9.0 if moon_gravity else 24.0) * delta
 	want_jump = false
 	player.velocity = Vector3(dir.x * speed, vertical, dir.z * speed)
 	player.move_and_slide()
+	player.position.y = min(player.position.y, 60.0)
 	if player.position.y < -5.0:
 		player.position = Vector3(0, 0.1, 8)
 	if dir.length() > 0.1:
@@ -758,8 +1009,14 @@ func _process(delta: float) -> void:
 	clock += delta
 	if not playing:
 		yaw_node.rotation.y += delta * 0.12
-	yaw_node.position = yaw_node.position.lerp(player.position, min(1.0, delta * 9.0))
-	arm.spring_length = lerp(arm.spring_length, 8.5 * zoom, min(1.0, delta * 6.0))
+	var focus = sky_focus if sky_view else player.position
+	yaw_node.position = yaw_node.position.lerp(focus, min(1.0, delta * 9.0))
+	arm.collision_mask = 0 if sky_view else 1
+	arm.spring_length = lerp(arm.spring_length, 8.5 * zoom * max(1.0, giant * 0.7), min(1.0, delta * 6.0))
+	god.follow = focus
+	hud.jump_button.text = "Up" if flying else "Jump"
+	hud.down_button.visible = flying
+	hud.god_button.visible = playing
 	for w in walkers:
 		if w.v != 0.0:
 			w.t = wrapf(w.t + w.v * delta, -40.0, 40.0)
@@ -846,10 +1103,14 @@ func refresh_hud() -> void:
 	hud.minimap.me = Vector2(player.position.x, player.position.z)
 	hud.minimap.heading = model.rotation.y
 	hud.action_button.text = context()[0]
-	hud.action_button.visible = playing and not hud.panel.visible and game == ""
+	hud.action_button.visible = playing and not hud.panel.visible and game == "" and tool == ""
 
 # ---------- saving ----------
 func save_game() -> void:
+	data.creations = god.serialise()
+	data.hour = world.hour
+	data.weather = god.weather
+	data.flows = god.time_flows
 	data.items = furniture.map(func(f): return [f.get_meta("item"), f.position.x, f.position.z, f.rotation.y])
 	var file = FileAccess.open(SAVE, FileAccess.WRITE)
 	if file == null:

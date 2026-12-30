@@ -17,6 +17,7 @@ func _ready() -> void:
 		"lose": _tones([[330, 0.15], [247, 0.3]], 0.3),
 		"talk": _tones([[440, 0.04], [554, 0.05]], 0.18),
 		"jump": _tones([[330, 0.05], [494, 0.08]], 0.2),
+		"boom": _boom(),
 		"pad0": _tones([[262, 0.28]], 0.4),
 		"pad1": _tones([[330, 0.28]], 0.4),
 		"pad2": _tones([[392, 0.28]], 0.4),
@@ -62,6 +63,16 @@ func _tones(notes: Array, volume: float) -> AudioStreamWAV:
 			var env = min(1.0, i / 200.0) * (1.0 - float(i) / count)
 			var s = sin(TAU * note[0] * t) + 0.25 * sin(TAU * note[0] * 2.0 * t)
 			data.encode_s16(start + i * 2, int(clamp(s * env * volume, -1.0, 1.0) * 32767))
+	return _wav(data)
+
+func _boom() -> AudioStreamWAV:
+	var count = int(RATE * 0.8)
+	var data = PackedByteArray()
+	data.resize(count * 2)
+	var low = 0.0
+	for i in count:
+		low = lerp(low, randf_range(-1.0, 1.0), 0.08)
+		data.encode_s16(i * 2, int(clamp(low * pow(1.0 - float(i) / count, 2.0) * 1.6, -1.0, 1.0) * 32767))
 	return _wav(data)
 
 # A four-chord synth pad with a soft arpeggio, looped seamlessly.

@@ -13,6 +13,7 @@ shader_type spatial;
 uniform vec3 base : source_color;
 uniform vec3 lit : source_color;
 uniform float seed;
+uniform float night = 1.0;
 varying vec3 wpos;
 varying vec3 wnormal;
 void vertex() {
@@ -30,7 +31,9 @@ void fragment() {
 		float pane = step(0.18, f.x) * step(f.x, 0.82) * step(0.25, f.y) * step(f.y, 0.75);
 		float on = step(0.55, hash(floor(cell)));
 		ALBEDO = mix(base, base * 0.35, pane);
-		EMISSION = lit * pane * on * (0.55 + 0.45 * hash(floor(cell) + 7.0)) * step(1.5, wpos.y);
+		ALBEDO = mix(ALBEDO, vec3(0.45, 0.7, 0.9), pane * (1.0 - night) * 0.6);
+		METALLIC = pane * 0.6;
+		EMISSION = lit * pane * on * (0.1 + night) * (0.55 + 0.45 * hash(floor(cell) + 7.0)) * step(1.5, wpos.y);
 	}
 }
 """
@@ -41,6 +44,23 @@ var beacons := []
 var fountain_drops := []
 var club_tiles := []
 var clock := 0.0
+var env: Environment
+var sky_mat: ProceduralSkyMaterial
+var sun: DirectionalLight3D
+var disc: MeshInstance3D
+var stars: MultiMeshInstance3D
+var window_mats := []
+var erasables := {}
+var hour := 0.0
+
+# hour: [sky top, horizon, ambient, sun colour, sun energy, ambient energy, night amount]
+const SKIES = [
+	[0.0, Color("050418"), Color("4a2378"), Color("7a78c8"), Color("c5d0ff"), 0.8, 0.8, 1.0],
+	[6.0, Color("2b3a78"), Color("ff8a65"), Color("b39ddb"), Color("ffb38a"), 0.9, 0.8, 0.5],
+	[12.0, Color("2167c9"), Color("9ccdf5"), Color("a9bcd8"), Color("fff0d0"), 0.95, 0.6, 0.05],
+	[18.0, Color("3a1f6b"), Color("ff6f61"), Color("c59ac8"), Color("ff9e5e"), 1.0, 0.75, 0.6],
+	[24.0, Color("050418"), Color("4a2378"), Color("7a78c8"), Color("c5d0ff"), 0.8, 0.8, 1.0],
+]
 
 func _ready() -> void:
 	_sky()
@@ -53,16 +73,128 @@ func _ready() -> void:
 	_lamps()
 	_traffic()
 	_beacons()
+	_details()
+	set_hour(0.0)
+
+func set_hour(value: float) -> void:
+	hour = fposmod(value, 24.0)
+	for i in SKIES.size() - 1:
+		var a = SKIES[i]
+		var b = SKIES[i + 1]
+		if hour < a[0] or hour > b[0]:
+			continue
+		var t = (hour - a[0]) / (b[0] - a[0])
+		sky_mat.sky_top_color = a[1].lerp(b[1], t)
+		sky_mat.sky_horizon_color = a[2].lerp(b[2], t)
+		sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+		env.ambient_light_color = a[3].lerp(b[3], t)
+		env.fog_light_color = sky_mat.sky_horizon_color.darkened(0.3)
+		sun.light_color = a[4].lerp(b[4], t)
+		sun.light_energy = lerp(a[5], b[5], t)
+		env.ambient_light_energy = lerp(a[6], b[6], t)
+		var night = lerp(a[7], b[7], t)
+		for m in window_mats:
+			m.set_shader_parameter("night", night)
+		stars.visible = night > 0.55
+		env.glow_intensity = 0.25 + 0.5 * night
+		env.tonemap_exposure = 0.95 + 0.2 * night
+		var day = hour >= 6.0 and hour < 18.0
+		var arc = fposmod(hour - 6.0, 12.0) / 12.0
+		disc.position = Vector3(cos(arc * PI) * 150.0, sin(arc * PI) * 90.0 + 12.0, -150.0)
+		disc.material_override = Kit.mat(Color("fff176") if day else Color("fff3e0"), 2.0 if day else 1.2)
+		sun.rotation_degrees = Vector3(-25.0 - sin(arc * PI) * 45.0, 70.0 - arc * 140.0, 0)
+		return
+
+func _group(id: String, pos: Vector3) -> Node3D:
+	var g = Node3D.new()
+	g.position = pos
+	add_child(g)
+	erasables[id] = g
+	return g
+
+func erase(id: String) -> void:
+	if not erasables.has(id) or not erasables[id].visible:
+		return
+	erasables[id].visible = false
+	for body in erasables[id].find_children("*", "StaticBody3D", true, false):
+		body.process_mode = Node.PROCESS_MODE_DISABLED
+
+func restore_all() -> void:
+	for g in erasables.values():
+		g.visible = true
+		for body in g.find_children("*", "StaticBody3D", true, false):
+			body.process_mode = Node.PROCESS_MODE_INHERIT
+
+# Grass, bushes, wildflowers and animated billboards.
+func _details() -> void:
+	var rng = RandomNumberGenerator.new()
+	rng.seed = 23
+	var blade = CylinderMesh.new()
+	blade.top_radius = 0.0
+	blade.bottom_radius = 0.07
+	blade.height = 0.42
+	blade.radial_segments = 3
+	blade.rings = 1
+	for tone in [Color("43a047"), Color("7cb342"), Color("26a69a")]:
+		_scatter(blade, Kit.mat(tone), 500, Rect2(-37, 8, 30, 28), 0.2, rng)
+	var bloom = SphereMesh.new()
+	bloom.radius = 0.09
+	bloom.height = 0.18
+	bloom.radial_segments = 5
+	bloom.rings = 3
+	for tone in [Color("ff80ab"), Color("fff176"), Color("b388ff")]:
+		_scatter(bloom, Kit.mat(tone, 0.7), 70, Rect2(-37, 8, 30, 28), 0.3, rng)
+	var shader = Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+uniform vec3 a : source_color;
+uniform vec3 b : source_color;
+void fragment() {
+	float wave = sin((UV.x * 3.0 + UV.y * 2.0) * 9.0 - TIME * 3.0);
+	float scan = 0.75 + 0.25 * step(0.5, fract(UV.y * 40.0));
+	ALBEDO = mix(a, b, smoothstep(-0.4, 0.4, wave)) * scan * 1.25;
+}
+"""
+	var boards = [["DREAM MORE", Vector3(-7, 11, -30.3), CYAN, PINK], ["NOVA COLA", Vector3(22, 10, -29.3), PINK, GOLD], ["LIVE AGAIN", Vector3(33.3, 9, -20), Color("7c4dff"), CYAN]]
+	for info in boards:
+		var m = ShaderMaterial.new()
+		m.shader = shader
+		m.set_shader_parameter("a", info[2].darkened(0.55))
+		m.set_shader_parameter("b", info[3].darkened(0.4))
+		var quad = QuadMesh.new()
+		quad.size = Vector2(6.5, 3.2)
+		var board = Kit.mesh(self, quad, info[1], m, false)
+		if info[1].x > 30:
+			board.rotation.y = -PI / 2
+		var label = Kit.text(board, info[0], Vector3(0, 0, 0.15), Color.WHITE, 110)
+		label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+
+func _scatter(m: Mesh, material: Material, count: int, area: Rect2, y: float, rng: RandomNumberGenerator) -> void:
+	var mm = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = m
+	mm.instance_count = count
+	for i in count:
+		var p = Vector3(rng.randf_range(area.position.x, area.end.x), y, rng.randf_range(area.position.y, area.end.y))
+		if abs(p.x + 22) < 1.4 or abs(p.z - 22) < 1.4:
+			p.y = -1.0
+		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * rng.randf_range(0.7, 1.4)), p))
+	var mmi = MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = material
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
 
 func _sky() -> void:
-	var sky_mat = ProceduralSkyMaterial.new()
+	sky_mat = ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = Color("070622")
 	sky_mat.sky_horizon_color = Color("5b2a86")
 	sky_mat.ground_horizon_color = Color("5b2a86")
 	sky_mat.ground_bottom_color = Color("0b0a1f")
 	var sky = Sky.new()
 	sky.sky_material = sky_mat
-	var env = Environment.new()
+	env = Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -75,18 +207,23 @@ func _sky() -> void:
 	env.glow_enabled = true
 	env.glow_intensity = 0.7
 	env.glow_bloom = 0.05
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.15
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.15
+	env.adjustment_contrast = 1.05
 	var we = WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-	var moon = DirectionalLight3D.new()
-	moon.rotation_degrees = Vector3(-52, 38, 0)
-	moon.light_color = Color("c5d0ff")
-	moon.light_energy = 0.9
-	moon.shadow_enabled = true
-	moon.directional_shadow_max_distance = 45.0
-	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	add_child(moon)
-	Kit.ball(self, 9.0, Vector3(-90, 75, -150), Color("fff3e0"), 1.2)
+	sun = DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-52, 38, 0)
+	sun.light_color = Color("c5d0ff")
+	sun.light_energy = 0.9
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 45.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	add_child(sun)
+	disc = Kit.ball(self, 9.0, Vector3(-90, 75, -150), Color("fff3e0"), 1.2)
 	var rng = RandomNumberGenerator.new()
 	rng.seed = 7
 	var star = SphereMesh.new()
@@ -103,11 +240,11 @@ func _sky() -> void:
 		var e = rng.randf_range(0.12, 1.3)
 		var p = Vector3(cos(a) * cos(e), sin(e), sin(a) * cos(e)) * 180.0
 		mm.set_instance_transform(i, Transform3D(Basis(), p))
-	var mmi = MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.material_override = Kit.mat(Color("dfe6ff"), 1.5)
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mmi)
+	stars = MultiMeshInstance3D.new()
+	stars.multimesh = mm
+	stars.material_override = Kit.mat(Color("dfe6ff"), 1.5)
+	stars.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(stars)
 
 func _ground() -> void:
 	Kit.box(self, Vector3(200, 1, 200), Vector3(0, -0.52, 0), Color("15142b"))
@@ -140,22 +277,27 @@ func _ground() -> void:
 			Kit.box(self, Vector3(HALF * 2, 0.12, 0.12), Vector3(0, y, s * HALF), CYAN, 1.5)
 
 func _tower(p: Vector3, size: Vector3, tint: Color, light: Color, rng: RandomNumberGenerator, block := true) -> void:
+	var g: Node3D = self
+	if block:
+		g = _group("tower%d" % erasables.size(), p)
+	var origin = p if not block else Vector3.ZERO
 	var sh = Shader.new()
 	sh.code = WINDOWS
 	var m = ShaderMaterial.new()
 	m.shader = sh
 	m.set_shader_parameter("base", tint)
 	m.set_shader_parameter("lit", light)
+	window_mats.append(m)
 	m.set_shader_parameter("seed", rng.randf() * 100.0)
 	var mesh = BoxMesh.new()
 	mesh.size = size
-	Kit.mesh(self, mesh, p + Vector3(0, size.y / 2.0, 0), m, false)
-	Kit.box(self, Vector3(size.x + 0.15, 0.22, size.z + 0.15), p + Vector3(0, size.y, 0), light, 1.8)
+	Kit.mesh(g, mesh, origin + Vector3(0, size.y / 2.0, 0), m, false)
+	Kit.box(g, Vector3(size.x + 0.15, 0.22, size.z + 0.15), origin + Vector3(0, size.y, 0), light, 1.8)
 	if rng.randf() > 0.5:
-		Kit.tube(self, 0.04, 0.12, 4.0, p + Vector3(0, size.y + 2.0, 0), Color("90a4ae"))
-		Kit.ball(self, 0.18, p + Vector3(0, size.y + 4.1, 0), Color("ff1744"), 3.0)
+		Kit.tube(g, 0.04, 0.12, 4.0, origin + Vector3(0, size.y + 2.0, 0), Color("90a4ae"))
+		Kit.ball(g, 0.18, origin + Vector3(0, size.y + 4.1, 0), Color("ff1744"), 3.0)
 	if block:
-		Kit.solid(self, size, p + Vector3(0, size.y / 2.0, 0))
+		Kit.solid(g, size, origin + Vector3(0, size.y / 2.0, 0))
 
 func _skyline() -> void:
 	var rng = RandomNumberGenerator.new()
@@ -256,10 +398,11 @@ func _park() -> void:
 	var leaves = [Color("2e7d32"), Color("43a047"), Color("ec407a"), Color("26a69a")]
 	for p in [Vector3(-34, 0, 11), Vector3(-27, 0, 14), Vector3(-15, 0, 11), Vector3(-10, 0, 17), Vector3(-34, 0, 20), Vector3(-17, 0, 28), Vector3(-9, 0, 34), Vector3(-25, 0, 34), Vector3(-14, 0, 17), Vector3(-35, 0, 27)]:
 		var c = leaves[rng.randi() % 4]
-		Kit.tube(self, 0.18, 0.28, 2.0, p + Vector3(0, 1.0, 0), Color("5d4037"))
-		Kit.ball(self, 1.3, p + Vector3(0, 2.8, 0), c)
-		Kit.ball(self, 0.9, p + Vector3(0.6, 3.5, 0.3), c.lightened(0.15))
-		Kit.solid(self, Vector3(0.6, 2, 0.6), p + Vector3(0, 1, 0))
+		var g = _group("tree%d" % erasables.size(), p)
+		Kit.tube(g, 0.18, 0.28, 2.0, Vector3(0, 1.0, 0), Color("5d4037"))
+		Kit.ball(g, 1.3, Vector3(0, 2.8, 0), c)
+		Kit.ball(g, 0.9, Vector3(0.6, 3.5, 0.3), c.lightened(0.15))
+		Kit.solid(g, Vector3(0.6, 2, 0.6), Vector3(0, 1, 0))
 	for p in [Vector3(-24, 0, 17), Vector3(-19, 0, 27)]:
 		Kit.box(self, Vector3(2.2, 0.15, 0.6), p + Vector3(0, 0.55, 0), Color("a1887f"))
 		Kit.box(self, Vector3(2.2, 0.6, 0.12), p + Vector3(0, 0.95, 0.3), Color("a1887f"))

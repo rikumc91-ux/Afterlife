@@ -2,6 +2,10 @@
 extends CanvasLayer
 
 signal act
+signal open_god
+signal tool_done
+signal descend(held: bool)
+signal ascend(held: bool)
 signal jump
 signal open_style
 signal open_home
@@ -59,6 +63,11 @@ var panel_title: Label
 var panel_body: Label
 var panel_list: GridContainer
 var title_screen: Control
+var god_button: Button
+var tool_bar: HBoxContainer
+var tool_label: Label
+var jump_button: Button
+var down_button: Button
 var toast_time := 0.0
 
 static func style(bg: Color, edge: Color, radius := 18, width := 2) -> StyleBoxFlat:
@@ -129,6 +138,29 @@ func _ready() -> void:
 	j.add_theme_stylebox_override("normal", style(PANEL, EDGE, 55, 3))
 	_pin(j, Control.PRESET_BOTTOM_RIGHT, Vector2(-144, -134), Vector2(120, 110))
 
+	jump_button = j
+	j.button_down.connect(func(): ascend.emit(true))
+	j.button_up.connect(func(): ascend.emit(false))
+	down_button = _button(root, "Down", func(): pass, Vector2(120, 100))
+	down_button.button_down.connect(func(): descend.emit(true))
+	down_button.button_up.connect(func(): descend.emit(false))
+	_pin(down_button, Control.PRESET_BOTTOM_RIGHT, Vector2(-144, -250), Vector2(120, 100))
+	down_button.visible = false
+
+	god_button = _button(root, "GOD", func(): open_god.emit(), Vector2(130, 90))
+	god_button.add_theme_font_size_override("font_size", 34)
+	for state in ["normal", "hover"]:
+		god_button.add_theme_stylebox_override(state, style(Color(0.55, 0.38, 0.0, 0.95), Color("ffd54f"), 45, 4))
+	_pin(god_button, Control.PRESET_TOP_RIGHT, Vector2(-356, 16), Vector2(130, 90))
+
+	tool_bar = HBoxContainer.new()
+	tool_bar.add_theme_constant_override("separation", 10)
+	root.add_child(tool_bar)
+	tool_label = _chip(tool_bar, Color("ffd54f"), 24)
+	_button(tool_bar, "Done", func(): tool_done.emit(), Vector2(120, 64))
+	_pin(tool_bar, Control.PRESET_CENTER_BOTTOM, Vector2(-260, -90), Vector2(520, 70))
+	tool_bar.visible = false
+
 	toast_box = PanelContainer.new()
 	toast_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(toast_box)
@@ -158,6 +190,9 @@ func _ready() -> void:
 	panel_list.add_theme_constant_override("v_separation", 12)
 	v.add_child(panel_list)
 	panel.visible = false
+
+func set_hidden(value: bool) -> void:
+	root.visible = not value
 
 func _pin(c: Control, preset: int, offset: Vector2, extent: Vector2) -> void:
 	c.set_anchors_preset(preset)

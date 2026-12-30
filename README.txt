@@ -1,4 +1,4 @@
-AFTERLIFE 4.0 (Godot 4.7)
+WORLD LITE 5.0 (Godot 4.7)
 
 GOD WORLD (opens first)
 Press CREATE PEOPLE and tap land. They gather, build and advance from the Stone Age to the

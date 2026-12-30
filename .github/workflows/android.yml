@@ -84,22 +84,22 @@ jobs:
           set -euo pipefail
           sed -i "s|^version/code=.*|version/code=${GITHUB_RUN_NUMBER}|" export_presets.cfg
           mkdir -p build
-          "$RUNNER_TEMP/godot" --headless --path . --export-debug Android build/AFTERLIFE.apk
-          test -s build/AFTERLIFE.apk
+          "$RUNNER_TEMP/godot" --headless --path . --export-debug Android build/WorldLite.apk
+          test -s build/WorldLite.apk
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          "$tools/apksigner" verify --verbose build/AFTERLIFE.apk
+          "$tools/apksigner" verify --verbose build/WorldLite.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AFTERLIFE-apk
-          path: build/AFTERLIFE.apk
+          name: WorldLite-apk
+          path: build/WorldLite.apk
           if-no-files-found: error
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${GITHUB_RUN_NUMBER}" build/AFTERLIFE.apk \
+          gh release create "build-${GITHUB_RUN_NUMBER}" build/WorldLite.apk \
             --target "$GITHUB_SHA" --prerelease \
-            --title "AFTERLIFE build ${GITHUB_RUN_NUMBER}" \
+            --title "World Lite build ${GITHUB_RUN_NUMBER}" \
             --notes "Debug-signed APK for sideloading."

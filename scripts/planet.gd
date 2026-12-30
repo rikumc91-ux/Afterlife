@@ -4,19 +4,31 @@ extends Node3D
 const Kit = preload("res://scripts/kit.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Sfx = preload("res://scripts/sfx.gd")
+const Models = preload("res://scripts/models.gd")
+const Guard = preload("res://scripts/guard.gd")
+
+const NAMES = ["Ari", "Bo", "Cira", "Dax", "Elu", "Fen", "Gia", "Hux", "Ivo", "Juno", "Kip", "Lumi", "Moss", "Nia", "Oru", "Pim", "Quin", "Rhea", "Sol", "Tavi", "Uma", "Vex", "Wren", "Yara", "Zed"]
+# age, name, knowledge cost, what it does
+const TECHS = {
+	"fire": [0, "Fire", 30, "Happier people"], "tools": [0, "Tools", 40, "Better gathering"], "huts": [0, "Shelter", 50, "More room per home"],
+	"farming": [1, "Farming", 70, "Farms grow food"], "wells": [1, "Wells", 90, "Fresh water"], "pottery": [1, "Pottery", 110, "Bigger stores"],
+	"temple": [2, "Temple", 150, "Much happier people"], "masonry": [2, "Masonry", 180, "Homes survive disasters"], "medicine": [2, "Medicine", 220, "More births"],
+	"machines": [3, "Machines", 300, "Fast gathering"], "power": [3, "Electricity", 350, "Faster research"], "factories": [3, "Factories", 400, "Huge stores"],
+	"robots": [4, "Robots", 500, "Robot helpers"], "rockets": [4, "Space travel", 700, "Rockets leave the planet"],
+}
 
 const SAVE = "user://planet.json"
 const R = 30.0
-const MAX_PEOPLE = 90
+const MAX_PEOPLE = 80
 const MAX_BUILDINGS = 70
 const STORE = 500.0
+const MAX_VILLAGES = 4
 const AGES = ["Stone Age", "Farming Age", "Kingdom Age", "Industrial Age", "Future Age"]
-const AGE_KNOWLEDGE = [0, 120, 400, 900, 1800]
 const HOUSE_ROOM = [3, 4, 5, 7, 10]
 const POWERS = {
 	"human": "Tap land to create people", "forest": "Tap land to grow a forest", "animals": "Tap land to create animals",
 	"rain": "Tap to rain life on the land", "bless": "Tap a village to bless it", "grab": "Tap a person, then tap where to put them",
-	"raise": "Tap to raise land", "lower": "Tap to sink land", "lightning": "Tap to strike", "meteor": "Tap to drop a meteor", "volcano": "Tap to raise a volcano",
+	"raise": "Tap to raise land", "lower": "Tap to sink land", "lightning": "Tap to strike", "meteor": "Tap to drop a meteor", "tornado": "Tap to summon a tornado", "volcano": "Tap to raise a volcano",
 }
 
 var noise := FastNoiseLite.new()
@@ -41,6 +53,22 @@ var knowledge := 0.0
 var age := 0
 var capital := Vector3.ZERO
 var birth_timer := 0.0
+var techs := []
+var auto_research := true
+var disasters := true
+var happiness := 70.0
+var villages := []
+var prayer := ""
+var prayer_left := 0.0
+var prayer_timer := 25.0
+var disaster_timer := 100.0
+var village_timer := 0.0
+var note_timer := 0.0
+var tornado: Dictionary = {}
+var followed: Dictionary = {}
+var meshes := {}
+var resources_dirty := true
+var prayer_button: Button
 var time_speed := 1.0
 var clock := 0.0
 
@@ -82,6 +110,7 @@ func _ready() -> void:
 	terrain.material_override = m
 	add_child(terrain)
 	rebuild_terrain()
+	build_multimeshes()
 	build_ui()
 	if saved.is_empty():
 		seed_nature()
@@ -89,6 +118,46 @@ func _ready() -> void:
 	else:
 		restore(saved)
 		show_message("Welcome back, Creator.", 4.0)
+	var report = Guard.crash_report()
+	Guard.note("opened the planet")
+	if report != "":
+		show_panel("World Lite closed unexpectedly last time", [["Copy report", func():
+			DisplayServer.clipboard_set(report)
+			show_message("Report copied. Paste it in your chat.", 5.0)], ["Low graphics", func(): set_quality(false)]])
+
+func build_multimeshes() -> void:
+	for i in 3:
+		var green = [Color("1f6b32"), Color("2e8b3d"), Color("3fa34d")][i]
+		meshes["tree%d" % i] = Models.merge([Models.tube(0.08, 0.12, 0.5, Vector3(0, 0.25, 0), Color("6d4c41"), false, 5),
+			Models.tube(0.0, 0.5, 0.9, Vector3(0, 0.85, 0), green, false, 7), Models.tube(0.0, 0.36, 0.7, Vector3(0, 1.25, 0), green.lightened(0.15), false, 7)])
+	var bush = [Models.ball(0.3, Vector3(0, 0.2, 0), Color("4caf50"))]
+	for i in 4:
+		bush.append(Models.ball(0.08, Vector3(cos(i * 1.6) * 0.24, 0.32, sin(i * 1.6) * 0.24), Color("e53935")))
+	meshes["bush"] = Models.merge(bush)
+	meshes["rock"] = Models.merge([Models.ball(0.38, Vector3(0, 0.18, 0), Color("8d8d93"), false, 0.7), Models.ball(0.2, Vector3(0.35, 0.1, 0.1), Color("6f6f76"))])
+	for key in meshes.keys():
+		var mm = MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = meshes[key]
+		mm.instance_count = 460
+		mm.visible_instance_count = 0
+		var mmi = MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.custom_aabb = AABB(Vector3.ONE * -50.0, Vector3.ONE * 100.0)
+		add_child(mmi)
+		meshes[key] = mm
+
+func refresh_resources() -> void:
+	resources_dirty = false
+	var used := {}
+	for key in meshes:
+		used[key] = 0
+	for r in resources:
+		var key: String = r.mesh
+		meshes[key].set_instance_transform(used[key], Transform3D(upright(r.dir), surface(r.dir)))
+		used[key] += 1
+	for key in meshes:
+		meshes[key].visible_instance_count = used[key]
 
 # ---------- planet shape ----------
 func build_sphere(levels: int) -> void:
@@ -168,15 +237,17 @@ func rebuild_terrain() -> void:
 
 func reshape(d: Vector3, radius: float, amount: float) -> void:
 	edits.append([d.x, d.y, d.z, radius, amount])
+	if edits.size() > 120:
+		edits.pop_front()
 	rebuild_terrain()
 	for list in [resources, buildings, people, animals]:
 		for item in list.duplicate():
 			if item.dir.angle_to(d) < (radius + 1.0) / R:
 				if height(item.dir) < 0.0 and list != people:
-					item.node.queue_free()
-					list.erase(item)
-				else:
+					remove_from(list, item)
+				elif item.has("node"):
 					place(item.node, item.dir)
+	resources_dirty = true
 
 func build_space() -> void:
 	var env = Environment.new()
@@ -185,7 +256,7 @@ func build_space() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color("6a7bb8")
 	env.ambient_light_energy = 0.55
-	env.glow_enabled = true
+	env.glow_enabled = Guard.high_quality()
 	env.glow_intensity = 0.55
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.1
@@ -226,18 +297,23 @@ void fragment() {
 	var am = ShaderMaterial.new()
 	am.shader = glow
 	Kit.mesh(self, air, Vector3.ZERO, am, false)
-	clouds = Node3D.new()
-	add_child(clouds)
 	var rng = RandomNumberGenerator.new()
 	rng.seed = 3
-	for i in 22:
+	var puffs := []
+	for i in 18:
 		var d = random_dir(rng)
-		var group = Node3D.new()
-		clouds.add_child(group)
-		place(group, d, R + 7.5)
-		for k in 5:
-			var puff = Kit.ball(group, rng.randf_range(0.8, 1.7), Vector3(k * 1.1 - 2.2, rng.randf_range(-0.2, 0.3), rng.randf_range(-0.8, 0.8)), Color(1, 1, 1, 0.55))
-			puff.scale.y = 0.45
+		var frame = Transform3D(upright(d), d * (R + 7.5))
+		for k in 4:
+			var puff = Models.ball(rng.randf_range(0.8, 1.6), Vector3(k * 1.1 - 1.6, 0, rng.randf_range(-0.7, 0.7)), Color.WHITE, false, 0.45)
+			puff[1] = frame * puff[1]
+			puffs.append(puff)
+	var cloud_material = StandardMaterial3D.new()
+	cloud_material.albedo_color = Color(1, 1, 1, 0.5)
+	cloud_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	clouds = MeshInstance3D.new()
+	clouds.mesh = Models.merge(puffs)
+	clouds.material_override = cloud_material
+	add_child(clouds)
 	var star = SphereMesh.new()
 	star.radius = 1.0
 	star.height = 2.0
@@ -276,22 +352,9 @@ func place(node: Node3D, d: Vector3, radius := -1.0) -> void:
 func add_resource(kind: String, d: Vector3, amount := 12.0) -> void:
 	if height(d) < 0.25 or resources.size() >= 450:
 		return
-	var n = Node3D.new()
-	add_child(n)
-	if kind == "tree":
-		var green = [Color("1f6b32"), Color("2e8b3d"), Color("3fa34d")][randi() % 3]
-		Kit.tube(n, 0.08, 0.12, 0.5, Vector3(0, 0.25, 0), Color("6d4c41"))
-		Kit.tube(n, 0.0, 0.5, 0.9, Vector3(0, 0.85, 0), green)
-		Kit.tube(n, 0.0, 0.36, 0.7, Vector3(0, 1.25, 0), green.lightened(0.12))
-	elif kind == "bush":
-		Kit.ball(n, 0.3, Vector3(0, 0.2, 0), Color("4caf50"))
-		for i in 4:
-			Kit.ball(n, 0.08, Vector3(cos(i * 1.6) * 0.24, 0.32, sin(i * 1.6) * 0.24), Color("e53935"), 0.4)
-	else:
-		Kit.ball(n, 0.38, Vector3(0, 0.18, 0), Color("8d8d93")).scale.y = 0.7
-		Kit.ball(n, 0.2, Vector3(0.35, 0.1, 0.1), Color("6f6f76"))
-	place(n, d)
-	resources.append({"kind": kind, "dir": d, "node": n, "amount": amount})
+	var mesh = "tree%d" % (randi() % 3) if kind == "tree" else kind
+	resources.append({"kind": kind, "dir": d, "amount": amount, "mesh": mesh})
+	resources_dirty = true
 
 func seed_nature() -> void:
 	var placed = 0
@@ -311,153 +374,218 @@ func seed_nature() -> void:
 		if placed >= 55:
 			break
 
+func instance(mesh: Mesh) -> MeshInstance3D:
+	var mi = MeshInstance3D.new()
+	mi.mesh = mesh
+	add_child(mi)
+	return mi
+
 func add_animal(d: Vector3) -> void:
-	if height(d) < 0.25 or animals.size() >= 30:
+	if height(d) < 0.25 or animals.size() >= 24:
 		return
-	var n = Node3D.new()
-	add_child(n)
-	Kit.box(n, Vector3(0.24, 0.26, 0.55), Vector3(0, 0.34, 0), Color("b07d4f"))
-	Kit.box(n, Vector3(0.18, 0.2, 0.22), Vector3(0, 0.56, -0.32), Color("c99566"))
-	for x in [-0.08, 0.08]:
-		for z in [-0.18, 0.18]:
-			Kit.box(n, Vector3(0.06, 0.25, 0.06), Vector3(x, 0.12, z), Color("5d4037"))
+	var n = instance(Models.cached("deer", func():
+		var parts = [Models.box(Vector3(0.24, 0.26, 0.55), Vector3(0, 0.34, 0), Color("b07d4f")), Models.box(Vector3(0.18, 0.2, 0.22), Vector3(0, 0.56, -0.32), Color("c99566"))]
+		for x in [-0.08, 0.08]:
+			for z in [-0.18, 0.18]:
+				parts.append(Models.box(Vector3(0.06, 0.25, 0.06), Vector3(x, 0.12, z), Color("5d4037")))
+		return parts))
 	place(n, d)
 	animals.append({"dir": d, "node": n, "goal": near_dir(d, 4.0)})
 
-func add_person(d: Vector3) -> bool:
+func person_mesh(cloth: int, skin: int) -> ArrayMesh:
+	return Models.cached("person%d%d" % [cloth, skin], func():
+		var c = [Color("ef5350"), Color("42a5f5"), Color("ffca28"), Color("ab47bc"), Color("ff7043"), Color("eceff1")][cloth]
+		var face = [Color("ffd7b5"), Color("c68642"), Color("8d5524")][skin]
+		return [Models.tube(0.09, 0.17, 0.36, Vector3(0, 0.3, 0), c), Models.ball(0.16, Vector3(0, 0.62, 0), face),
+			Models.ball(0.165, Vector3(0, 0.69, 0.035), Color("3e2723"), false, 0.7), Models.ball(0.028, Vector3(-0.055, 0.63, -0.15), Color("101018")),
+			Models.ball(0.028, Vector3(0.055, 0.63, -0.15), Color("101018")), Models.box(Vector3(0.07, 0.16, 0.08), Vector3(-0.07, 0.07, 0), c.darkened(0.5)),
+			Models.box(Vector3(0.07, 0.16, 0.08), Vector3(0.07, 0.07, 0), c.darkened(0.5))])
+
+func add_person(d: Vector3, home := -1, who := "", years := 18.0) -> bool:
 	if people.size() >= MAX_PEOPLE or height(d) < 0.15:
 		return false
-	if capital == Vector3.ZERO:
-		capital = d
-		add_building("fire", d)
-		show_message("Your people have arrived. Watch them gather and build.", 6.0)
-	var n = Node3D.new()
-	add_child(n)
-	var cloth = Color.from_hsv(randf(), 0.65, 0.95)
-	Kit.capsule(n, 0.13, 0.42, Vector3(0, 0.3, 0), cloth)
-	Kit.ball(n, 0.15, Vector3(0, 0.62, 0), [Color("ffd7b5"), Color("c68642"), Color("8d5524")][randi() % 3])
-	Kit.ball(n, 0.155, Vector3(0, 0.68, 0.03), Color("3e2723")).scale.y = 0.7
-	for x in [-0.05, 0.05]:
-		Kit.ball(n, 0.025, Vector3(x, 0.63, -0.14), Color("101018"))
+	if villages.is_empty():
+		found_village(d)
+		show_message("Your people have arrived. Tap one to meet them.", 6.0)
+	if home < 0 or home >= villages.size():
+		home = 0
+		for i in villages.size():
+			if villages[i].angle_to(d) < villages[home].angle_to(d):
+				home = i
+	var n = instance(person_mesh(randi() % 6, randi() % 3))
 	place(n, d)
-	people.append({"dir": d, "node": n, "job": "idle", "target": d, "res": null, "wait": randf(), "hop": randf() * TAU})
+	people.append({"dir": d, "node": n, "job": "idle", "target": d, "res": null, "wait": randf(), "hop": randf() * TAU,
+		"home": home, "name": who if who != "" else NAMES[randi() % NAMES.size()], "years": years})
 	return true
 
+func found_village(d: Vector3) -> void:
+	villages.append(d)
+	if capital == Vector3.ZERO:
+		capital = d
+	add_building("fire", d)
+
 func add_building(kind: String, d: Vector3) -> void:
-	var n = Node3D.new()
-	add_child(n)
-	var b = {"kind": kind, "dir": d, "node": n}
+	var b = {"kind": kind, "dir": d, "node": instance(null)}
 	buildings.append(b)
 	dress_building(b)
-	place(n, d)
+	place(b.node, d)
 
 func dress_building(b: Dictionary) -> void:
-	var n: Node3D = b.node
-	for c in n.get_children():
-		n.remove_child(c)
-		c.queue_free()
-	match b.kind:
+	var variant = int(abs(b.dir.x) * 1000) % 2
+	var kind: String = b.kind
+	b.node.mesh = Models.cached("%s-%d-%d" % [kind, age, variant], func(): return building_parts(kind, variant))
+
+func building_parts(kind: String, variant: int) -> Array:
+	var warm = Color("ffe082")
+	var wood_colour = Color("6d4c41")
+	var parts := []
+	match kind:
 		"fire":
-			Kit.tube(n, 0.5, 0.55, 0.12, Vector3(0, 0.06, 0), Color("616161"))
-			Kit.tube(n, 0.0, 0.28, 0.7, Vector3(0, 0.45, 0), Color("ff6d00"), 3.0)
-			if age >= 2:
-				Kit.box(n, Vector3(1.6, 1.4, 1.6), Vector3(0, 0.7, 1.6), Color("eceff1"))
-				Kit.tube(n, 0.0, 1.25, 1.1, Vector3(0, 1.95, 1.6), Color("ffd54f"), 0.4)
+			parts = [Models.tube(0.5, 0.55, 0.12, Vector3(0, 0.06, 0), Color("616161")), Models.tube(0.0, 0.28, 0.7, Vector3(0, 0.45, 0), Color("ff6d00"), true)]
+			for i in 6:
+				parts.append(Models.box(Vector3(0.22, 0.18, 0.22), Vector3(cos(i) * 0.75, 0.09, sin(i) * 0.75), Color("8d8d93")))
 		"farm":
-			Kit.box(n, Vector3(1.8, 0.1, 1.8), Vector3(0, 0.02, 0), Color("795548"))
-			for x in 4:
-				for z in 4:
-					Kit.box(n, Vector3(0.14, 0.3, 0.3), Vector3(x * 0.42 - 0.63, 0.2, z * 0.42 - 0.63), Color("c0ca33"))
+			parts = [Models.box(Vector3(1.8, 0.1, 1.8), Vector3(0, 0.02, 0), wood_colour)]
+			for x in 5:
+				parts.append(Models.box(Vector3(0.16, 0.24, 1.5), Vector3(x * 0.34 - 0.68, 0.18, 0), Color("c0ca33") if variant else Color("9ccc65")))
+		"well":
+			parts = [Models.tube(0.4, 0.45, 0.45, Vector3(0, 0.22, 0), Color("90a4ae")), Models.tube(0.3, 0.3, 0.05, Vector3(0, 0.46, 0), Color("29b6f6"), true),
+				Models.box(Vector3(0.08, 0.9, 0.08), Vector3(-0.36, 0.7, 0), wood_colour), Models.box(Vector3(0.08, 0.9, 0.08), Vector3(0.36, 0.7, 0), wood_colour),
+				Models.tube(0.0, 0.65, 0.4, Vector3(0, 1.3, 0), Color("8d6e63"), false, 4)]
+		"temple":
+			for i in 3:
+				parts.append(Models.box(Vector3(2.4 - i * 0.3, 0.2, 2.4 - i * 0.3), Vector3(0, 0.1 + i * 0.2, 0), Color("eceff1")))
+			for x in [-0.7, 0.7]:
+				for z in [-0.7, 0.7]:
+					parts.append(Models.tube(0.12, 0.14, 1.3, Vector3(x, 1.25, z), Color("fafafa")))
+			parts.append(Models.tube(0.0, 1.4, 0.9, Vector3(0, 2.35, 0), Color("ffca28"), false, 4, Vector3(0, PI / 4, 0)))
+			parts.append(Models.ball(0.28, Vector3(0, 1.3, 0), Color("fff59d"), true))
+		"rocket":
+			parts = [Models.tube(0.9, 1.0, 0.2, Vector3(0, 0.1, 0), Color("546e7a")), Models.tube(0.35, 0.4, 2.2, Vector3(0, 1.4, 0), Color("eceff1")),
+				Models.tube(0.0, 0.35, 0.8, Vector3(0, 2.9, 0), Color("e53935")), Models.ball(0.16, Vector3(0, 1.9, -0.34), Color("4fc3f7"), true)]
+			for x in [-0.45, 0.45]:
+				parts.append(Models.box(Vector3(0.12, 0.7, 0.4), Vector3(x, 0.55, 0), Color("e53935")))
 		"house":
 			match age:
 				0:
-					Kit.tube(n, 0.0, 0.7, 1.0, Vector3(0, 0.5, 0), Color("c8a27a"))
+					parts = [Models.tube(0.0, 0.7, 1.0, Vector3(0, 0.5, 0), Color("c8a27a") if variant else Color("a98360"), false, 7),
+						Models.box(Vector3(0.24, 0.4, 0.1), Vector3(0, 0.2, -0.55), Color("3e2723"))]
 				1:
-					Kit.box(n, Vector3(1.0, 0.7, 0.9), Vector3(0, 0.35, 0), Color("bcaaa4"))
-					Kit.tube(n, 0.0, 0.85, 0.6, Vector3(0, 1.0, 0), Color("c9a227"))
+					parts = [Models.box(Vector3(1.0, 0.7, 0.9), Vector3(0, 0.35, 0), Color("d7ccc8")), Models.tube(0.0, 0.85, 0.6, Vector3(0, 1.0, 0), Color("c9a227"), false, 4, Vector3(0, PI / 4, 0)),
+						Models.box(Vector3(0.24, 0.42, 0.04), Vector3(0, 0.21, -0.47), wood_colour)]
 				2:
-					Kit.box(n, Vector3(1.1, 1.0, 1.0), Vector3(0, 0.5, 0), Color("fff3e0"))
-					Kit.tube(n, 0.0, 0.95, 0.7, Vector3(0, 1.35, 0), Color("c62828"))
-					Kit.box(n, Vector3(0.22, 0.25, 0.04), Vector3(0.28, 0.6, -0.52), Color("ffe082"), 1.6)
+					parts = [Models.box(Vector3(1.1, 1.0, 1.0), Vector3(0, 0.5, 0), Color("fff3e0")), Models.tube(0.0, 0.95, 0.7, Vector3(0, 1.35, 0), [Color("c62828"), Color("1565c0")][variant], false, 4, Vector3(0, PI / 4, 0)),
+						Models.box(Vector3(0.24, 0.42, 0.04), Vector3(-0.2, 0.21, -0.52), wood_colour), Models.box(Vector3(0.22, 0.25, 0.04), Vector3(0.28, 0.6, -0.52), warm, true)]
 				3:
-					Kit.box(n, Vector3(1.1, 1.5, 1.0), Vector3(0, 0.75, 0), Color("a1543f"))
-					Kit.tube(n, 0.13, 0.16, 1.0, Vector3(0.35, 1.9, 0.2), Color("4e342e"))
+					parts = [Models.box(Vector3(1.1, 1.5, 1.0), Vector3(0, 0.75, 0), Color("a1543f") if variant else Color("78909c")), Models.tube(0.13, 0.16, 1.0, Vector3(0.35, 1.9, 0.2), wood_colour)]
 					for y in [0.45, 1.05]:
-						Kit.box(n, Vector3(0.8, 0.18, 1.04), Vector3(0, y, 0), Color("ffe082"), 1.4)
-				4:
-					var glow = Color("00e5ff") if int(b.dir.x * 1000) % 2 == 0 else Color("ff2bd6")
-					var h = 2.0 + fmod(abs(b.dir.y * 97.0), 2.0)
-					Kit.tube(n, 0.38, 0.55, h, Vector3(0, h / 2, 0), Color("cfd8dc"))
+						parts.append(Models.box(Vector3(0.8, 0.18, 1.04), Vector3(0, y, 0), warm, true))
+				_:
+					var glow = [Color("00e5ff"), Color("ff2bd6")][variant]
+					var h = 2.2 + variant * 1.2
+					parts = [Models.tube(0.38, 0.55, h, Vector3(0, h / 2, 0), Color("cfd8dc"), false, 10), Models.ball(0.34, Vector3(0, h + 0.15, 0), glow, true)]
 					for k in 3:
-						Kit.ring(n, 0.45, 0.58, Vector3(0, h * (0.3 + k * 0.28), 0), glow, 2.0)
-					Kit.ball(n, 0.3, Vector3(0, h + 0.2, 0), glow, 2.5)
+						parts.append(Models.tube(0.56 - k * 0.05, 0.56 - k * 0.05, 0.1, Vector3(0, h * (0.25 + k * 0.27), 0), glow, true, 10))
+	return parts
 
 func remove_from(list: Array, item: Dictionary) -> void:
-	item.node.queue_free()
+	if item.has("node"):
+		item.node.queue_free()
+	else:
+		resources_dirty = true
+	if is_same(item, followed):
+		followed = {}
+	if is_same(item, carried):
+		carried = {}
 	list.erase(item)
 
 # ---------- civilisation ----------
 func room() -> int:
-	return 4 + count("house") * HOUSE_ROOM[age]
+	return 4 + count("house") * ([3, 4, 5, 7, 10][age] + (1 if "huts" in techs else 0))
 
 func count(kind: String) -> int:
 	return buildings.filter(func(b): return b.kind == kind).size()
 
-func build_site(spread: float):
-	for attempt in 40:
-		var d = near_dir(capital, spread + attempt * 0.3)
+func store() -> float:
+	return STORE + (250.0 if "pottery" in techs else 0.0) + (500.0 if "factories" in techs else 0.0)
+
+func gather_bonus() -> float:
+	return (2.0 if "tools" in techs else 0.0) + (4.0 if "machines" in techs else 0.0) + (6.0 if "robots" in techs else 0.0)
+
+func build_site(centre: Vector3, spread: float):
+	for attempt in 30:
+		var d = near_dir(centre, spread + attempt * 0.35)
 		if height(d) < 0.3 or height(d) > 3.0:
 			continue
-		if buildings.all(func(b): return b.dir.angle_to(d) > 1.9 / R):
+		if buildings.all(func(b): return b.dir.angle_to(d) > 2.1 / R):
 			return d
 	return null
 
+func wanted_building() -> Array:
+	if buildings.size() >= MAX_BUILDINGS:
+		return []
+	if "temple" in techs and count("temple") < 1:
+		return ["temple", 30.0]
+	if "rockets" in techs and count("rocket") < 1:
+		return ["rocket", 40.0]
+	if "wells" in techs and count("well") < 1 + people.size() / 16:
+		return ["well", 8.0]
+	if people.size() + 3 >= room():
+		return ["house", 12.0]
+	if "farming" in techs and count("farm") < 2 + people.size() / 8:
+		return ["farm", 8.0]
+	return []
+
 func choose_job(p: Dictionary) -> void:
 	p.res = null
-	if capital == Vector3.ZERO:
+	if villages.is_empty():
 		return
-	var need_house = people.size() + 3 >= room() and buildings.size() < MAX_BUILDINGS
-	var need_farm = age >= 1 and count("farm") < 2 + people.size() / 8 and buildings.size() < MAX_BUILDINGS
-	if (need_house and wood >= 12.0) or (need_farm and wood >= 8.0):
-		var kind = "house" if need_house and wood >= 12.0 else "farm"
-		var site = build_site(3.0)
-		if site != null and not people.any(func(o): return o.job.begins_with("build")):
-			p.job = "build " + kind
+	var centre: Vector3 = villages[p.home]
+	var want_build = wanted_building()
+	if not want_build.is_empty() and wood >= want_build[1] and not people.any(func(o): return o.job.begins_with("build")):
+		var site = build_site(centre, 3.0)
+		if site != null:
+			p.job = "build " + want_build[0]
 			p.target = site
 			return
 	var want = "bush"
 	if food > people.size() * 3.0 + 20.0:
 		want = "tree" if wood <= stone * 1.5 + 30.0 else "rock"
-		if wood >= STORE and stone >= STORE:
+		# enough in storage: stay home and enjoy the village
+		if wood >= 250.0 and stone >= 150.0:
 			want = "none"
 	var best = null
 	var best_score = 1e9
 	for r in resources:
-		if r.kind != want:
+		if r.kind != want or r.dir.angle_to(centre) > 14.0 / R:
 			continue
-		var score = r.dir.angle_to(p.dir) + r.dir.angle_to(capital) + randf() * 0.15
+		var score = r.dir.angle_to(p.dir) + r.dir.angle_to(centre) + randf() * 0.15
 		if score < best_score:
 			best_score = score
 			best = r
 	if best == null:
+		# nothing left nearby, so something new grows close to home
+		if want != "none":
+			add_resource(want, near_dir(centre, 9.0))
 		p.job = "idle"
-		p.target = near_dir(capital, 6.0)
+		p.wait = 1.0
+		p.target = near_dir(centre, 6.0)
 	else:
-		p.job = "gather"
+		p.job = "gather " + want
 		p.res = best
 		p.target = best.dir
 
 func arrive(p: Dictionary) -> void:
 	if p.job.begins_with("build"):
+		var want_build = wanted_building()
 		var kind = p.job.get_slice(" ", 1)
-		var cost = 12.0 if kind == "house" else 8.0
-		if wood >= cost and height(p.target) > 0.2 and buildings.all(func(b): return b.dir.angle_to(p.target) > 1.7 / R):
-			wood -= cost
+		if not want_build.is_empty() and want_build[0] == kind and wood >= want_build[1] and height(p.target) > 0.2 and buildings.all(func(b): return b.dir.angle_to(p.target) > 1.9 / R):
+			wood -= want_build[1]
 			add_building(kind, p.target)
 			knowledge += 8.0
-			burst(surface(p.target), Color("ffe082"), 20, 3.0)
-	elif p.job == "gather" and p.res != null and p.res in resources:
-		var gain = 4.0 + age * 2.0
+			burst(surface(p.target), Color("ffe082"), 16, 3.0)
+	elif p.job.begins_with("gather") and p.res != null and p.res in resources:
+		var gain = 4.0 + gather_bonus()
 		match p.res.kind:
 			"bush":
 				food += gain
@@ -465,9 +593,6 @@ func arrive(p: Dictionary) -> void:
 				wood += gain
 			"rock":
 				stone += gain
-		food = min(food, STORE)
-		wood = min(wood, STORE)
-		stone = min(stone, STORE)
 		knowledge += 1.0
 		p.res.amount -= 2.0
 		if p.res.amount <= 0.0:
@@ -476,7 +601,7 @@ func arrive(p: Dictionary) -> void:
 			remove_from(resources, p.res)
 			add_resource(kind, near_dir(home, 4.0))
 	p.job = "idle"
-	p.wait = 0.6
+	p.wait = 0.8
 
 func step_towards(from: Vector3, to: Vector3, amount: float) -> Vector3:
 	var angle = from.angle_to(to)
@@ -485,12 +610,10 @@ func step_towards(from: Vector3, to: Vector3, amount: float) -> Vector3:
 	return from.slerp(to, amount / angle).normalized()
 
 func simulate(delta: float) -> void:
-	food = min(food, STORE)
-	wood = min(wood, STORE)
-	stone = min(stone, STORE)
 	for p in people:
 		p.hop += delta * 12.0
-		if p == carried:
+		p.years += delta * 0.05
+		if is_same(p, carried):
 			continue
 		if p.wait > 0.0:
 			p.wait -= delta
@@ -499,16 +622,15 @@ func simulate(delta: float) -> void:
 			choose_job(p)
 		var before = p.dir
 		p.dir = step_towards(p.dir, p.target, (1.6 + age * 0.35) * delta / R)
-		var p_at = surface(p.dir)
-		var move = p_at - surface(before)
-		var up = p.dir
-		var facing = move - up * move.dot(up)
+		var at = surface(p.dir)
+		var up: Vector3 = p.dir
+		var move = at - surface(before)
+		var forward = move - up * move.dot(up)
 		var basis = upright(up)
-		if facing.length() > 0.0001:
-			var f = facing.normalized()
-			basis = Basis(f.cross(up).normalized() * -1.0, up, -f)
-			basis.x = up.cross(basis.z).normalized()
-		p.node.transform = Transform3D(basis, p_at + up * abs(sin(p.hop)) * 0.08)
+		if forward.length() > 0.0005:
+			var f = forward.normalized()
+			basis = Basis((-f).cross(up) * -1.0, up, -f).orthonormalized()
+		p.node.transform = Transform3D(basis, at + up * abs(sin(p.hop)) * 0.08)
 		if p.dir.angle_to(p.target) < 0.5 / R:
 			arrive(p)
 	for a in animals:
@@ -516,31 +638,149 @@ func simulate(delta: float) -> void:
 		place(a.node, a.dir)
 		if a.dir.angle_to(a.goal) < 0.01 or height(a.dir) < 0.2:
 			a.goal = near_dir(a.dir, 5.0)
+	if not tornado.is_empty():
+		move_tornado(delta)
 	if people.is_empty():
 		return
-	food = max(0.0, food + (count("farm") * 0.45 - people.size() * 0.04) * delta)
-	knowledge += (people.size() * 0.05 + count("house") * 0.03) * delta
-	birth_timer += delta
-	if birth_timer > 5.0:
+	food = clamp(food + (count("farm") * 0.45 - people.size() * 0.04) * delta, 0.0, store())
+	wood = min(wood, store())
+	stone = min(stone, store())
+	knowledge += (people.size() * 0.05 + count("house") * 0.03) * delta * (1.5 if "power" in techs else 1.0)
+	# mood follows food, water and faith
+	var target = 55.0
+	target += 15.0 if food > people.size() * 2.0 else -30.0
+	if "wells" in techs:
+		target += 10.0 if count("well") >= 1 + people.size() / 20 else -15.0
+	target += (10.0 if "fire" in techs else 0.0) + (20.0 if count("temple") > 0 else 0.0)
+	happiness = move_toward(happiness, clamp(target, 0.0, 100.0), delta * 1.5)
+	birth_timer += delta * (1.6 if "medicine" in techs else 1.0) * (0.4 + happiness / 100.0)
+	if birth_timer > 6.0:
 		birth_timer = 0.0
 		if food >= 8.0 and people.size() >= 2 and people.size() < min(room(), MAX_PEOPLE):
-			var d = near_dir(capital, 2.0)
-			if add_person(d):
+			var home = randi() % villages.size()
+			var d = near_dir(villages[home], 2.0)
+			if add_person(d, home, "", 1.0):
 				food -= 6.0
-				burst(surface(d), Color("ff80ab"), 16, 2.5)
-	if age < AGES.size() - 1 and knowledge >= AGE_KNOWLEDGE[age + 1]:
+				burst(surface(d), Color("ff80ab"), 12, 2.5)
+	if auto_research:
+		for id in available_techs():
+			if knowledge >= TECHS[id][2]:
+				research(id)
+				break
+	village_timer += delta
+	if village_timer > 8.0:
+		village_timer = 0.0
+		expand()
+	events(delta)
+
+func expand() -> void:
+	if age < 1 or villages.size() >= MAX_VILLAGES or people.size() < 24 * villages.size():
+		return
+	for attempt in 80:
+		var d = near_dir(capital, randf_range(14.0, 30.0))
+		if height(d) > 0.4 and height(d) < 2.5 and villages.all(func(v): return v.angle_to(d) > 12.0 / R):
+			found_village(d)
+			var movers = people.slice(0, 8)
+			for p in movers:
+				p.home = villages.size() - 1
+				p.job = "idle"
+			show_message("Your people founded village number %d!" % villages.size(), 6.0)
+			sfx.play("win")
+			return
+
+# ---------- research ----------
+func available_techs() -> Array:
+	return TECHS.keys().filter(func(id): return id not in techs and TECHS[id][0] <= age)
+
+func research(id: String) -> void:
+	if id in techs or TECHS[id][0] > age or knowledge < TECHS[id][2]:
+		return
+	knowledge -= TECHS[id][2]
+	techs.append(id)
+	show_message("Discovered %s: %s." % [TECHS[id][1], TECHS[id][3].to_lower()], 4.0)
+	sfx.play("coin")
+	if age < AGES.size() - 1 and TECHS.keys().all(func(t): return TECHS[t][0] != age or t in techs):
 		set_age(age + 1)
 
 func set_age(value: int) -> void:
 	age = clampi(value, 0, AGES.size() - 1)
-	knowledge = max(knowledge, float(AGE_KNOWLEDGE[age]))
+	for id in TECHS:
+		if TECHS[id][0] < age and id not in techs:
+			techs.append(id)
 	for b in buildings:
 		dress_building(b)
 	sfx.play("win")
 	if capital != Vector3.ZERO:
-		burst(surface(capital) + capital * 2.0, Color("ffd54f"), 90, 8.0)
+		burst(surface(capital) + capital * 2.0, Color("ffd54f"), 60, 8.0)
 	show_message("Your people entered the %s!" % AGES[age], 6.0)
 	save_game()
+
+# ---------- prayers and disasters ----------
+const PRAYERS = {"rain": "Our bushes are bare. Send us rain!", "bless": "Creator, bless our village!", "forest": "We need more trees.", "animals": "The land is too quiet. Send animals."}
+
+func events(delta: float) -> void:
+	if prayer != "":
+		prayer_left -= delta
+		if prayer_left <= 0.0:
+			happiness = max(0.0, happiness - 15.0)
+			prayer = ""
+	else:
+		prayer_timer -= delta
+		if prayer_timer <= 0.0:
+			prayer_timer = randf_range(40.0, 70.0)
+			prayer = PRAYERS.keys()[randi() % PRAYERS.size()]
+			prayer_left = 40.0
+	if not disasters or people.size() < 15:
+		return
+	disaster_timer -= delta
+	if disaster_timer <= 0.0:
+		disaster_timer = randf_range(120.0, 200.0)
+		var d = near_dir(villages[randi() % villages.size()], 14.0)
+		if randf() < 0.5:
+			start_tornado(d)
+			show_message("A tornado is coming! Lightning can break it apart.", 5.0)
+		else:
+			show_message("A meteor is falling!", 4.0)
+			meteor(d)
+
+func answer_prayer() -> void:
+	if prayer == "" or villages.is_empty():
+		return
+	cast(prayer, villages[randi() % villages.size()])
+	happiness = min(100.0, happiness + 20.0)
+	knowledge += 25.0
+	show_message("Your people praise you.", 3.0)
+	prayer = ""
+	sfx.play("win")
+	save_game()
+
+func start_tornado(d: Vector3) -> void:
+	if not tornado.is_empty():
+		return
+	var n = instance(Models.cached("tornado", func():
+		var parts := []
+		for i in 9:
+			parts.append(Models.tube(0.35 + i * 0.22, 0.2 + i * 0.2, 0.45, Vector3(sin(i * 1.3) * 0.25, 0.3 + i * 0.55, cos(i * 1.3) * 0.25), Color("b0bec5").darkened(0.04 * (i % 3))))
+		return parts))
+	place(n, d)
+	tornado = {"dir": d, "node": n, "goal": near_dir(capital if capital != Vector3.ZERO else d, 6.0), "left": 14.0}
+	sfx.play("boom")
+
+func move_tornado(delta: float) -> void:
+	tornado.left -= delta
+	tornado.dir = step_towards(tornado.dir, tornado.goal, 1.4 * delta / R)
+	if tornado.dir.angle_to(tornado.goal) < 0.02:
+		tornado.goal = near_dir(tornado.dir, 8.0)
+	place(tornado.node, tornado.dir)
+	tornado.node.rotate_object_local(Vector3.UP, clock * 9.0)
+	smite(tornado.dir, 1.1)
+	if tornado.left <= 0.0:
+		end_tornado()
+
+func end_tornado() -> void:
+	if not tornado.is_empty():
+		tornado.node.queue_free()
+		tornado = {}
 
 # ---------- powers ----------
 func burst(pos: Vector3, colour: Color, amount: int, speed: float) -> void:
@@ -552,7 +792,7 @@ func burst(pos: Vector3, colour: Color, amount: int, speed: float) -> void:
 	m.rings = 3
 	m.material = Kit.mat(colour, 2.0)
 	p.mesh = m
-	p.amount = amount
+	p.amount = amount if Guard.high_quality() else amount / 2
 	p.lifetime = 1.3
 	p.one_shot = true
 	p.explosiveness = 1.0
@@ -569,6 +809,9 @@ func smite(d: Vector3, radius: float) -> void:
 	for list in [people, buildings, resources, animals]:
 		for item in list.duplicate():
 			if item.dir.angle_to(d) < radius / R:
+				# masonry saves half of the homes
+				if list == buildings and (item.kind == "fire" or ("masonry" in techs and int(abs(item.dir.z) * 977) % 2 == 0)):
+					continue
 				remove_from(list, item)
 
 func meteor(d: Vector3) -> void:
@@ -588,9 +831,12 @@ func meteor(d: Vector3) -> void:
 
 func use_power(screen: Vector2) -> void:
 	var d = pick(screen)
-	if d == null:
-		return
-	match tool:
+	if d != null:
+		cast(tool, d)
+
+func cast(power: String, d: Vector3) -> void:
+	Guard.note("power " + power)
+	match power:
 		"human":
 			var made = 0
 			for i in 3:
@@ -639,6 +885,8 @@ func use_power(screen: Vector2) -> void:
 				place(carried.node, d)
 				carried = {}
 				tool_label.text = POWERS.grab
+		"tornado":
+			start_tornado(d)
 		"raise":
 			reshape(d, 4.0, 1.4)
 		"lower":
@@ -651,6 +899,8 @@ func use_power(screen: Vector2) -> void:
 				Kit.box(bolt, Vector3(0.18, 1.6, 0.18), Vector3(randf_range(-0.5, 0.5), 0.8 + i * 1.4, randf_range(-0.5, 0.5)), Color("e1f5fe"), 6.0)
 			get_tree().create_timer(0.2).timeout.connect(bolt.queue_free)
 			smite(d, 1.3)
+			if not tornado.is_empty() and tornado.dir.angle_to(d) < 3.0 / R:
+				end_tornado()
 			burst(surface(d), Color("80d8ff"), 50, 6.0)
 		"meteor":
 			meteor(d)
@@ -659,8 +909,8 @@ func use_power(screen: Vector2) -> void:
 			reshape(d, 4.5, 6.0)
 			reshape(d, 1.2, -1.5)
 			burst(surface(d) + d, Color("ff3d00"), 180, 11.0)
-	sfx.play("boom" if tool in ["lightning", "volcano", "lower", "raise"] else "coin")
-	if tool != "meteor":
+	sfx.play("boom" if power in ["lightning", "volcano", "lower", "raise", "tornado"] else "coin")
+	if power != "meteor":
 		save_game()
 
 # March along the camera ray until it goes under the ground or water.
@@ -722,11 +972,16 @@ func build_ui() -> void:
 	pin(right, Control.PRESET_TOP_RIGHT, Rect2(-260, 16, 240, 0))
 	button(right, "CREATE PEOPLE", func(): choose("human"))
 	button(right, "God powers", powers_menu)
+	button(right, "Research", research_menu)
 	button(right, "Time x1", func(): pass).pressed.connect(func():
 		time_speed = {1.0: 3.0, 3.0: 8.0, 8.0: 0.0, 0.0: 1.0}[time_speed]
-		right.get_child(2).text = "Paused" if time_speed == 0.0 else "Time x%d" % int(time_speed))
+		right.get_child(3).text = "Paused" if time_speed == 0.0 else "Time x%d" % int(time_speed))
 	button(right, "My village", go_home)
 	button(right, "Menu", main_menu)
+
+	prayer_button = button(root_ui, "", answer_prayer, Vector2(420, 70))
+	pin(prayer_button, Control.PRESET_BOTTOM_LEFT, Rect2(20, -96, 420, 76))
+	prayer_button.visible = false
 
 	tool_bar = HBoxContainer.new()
 	tool_bar.add_theme_constant_override("separation", 10)
@@ -748,7 +1003,7 @@ func build_ui() -> void:
 	panel_title.add_theme_font_size_override("font_size", 32)
 	v.add_child(panel_title)
 	panel_grid = GridContainer.new()
-	panel_grid.columns = 4
+	panel_grid.columns = 5
 	panel_grid.add_theme_constant_override("h_separation", 12)
 	panel_grid.add_theme_constant_override("v_separation", 12)
 	v.add_child(panel_grid)
@@ -796,7 +1051,7 @@ func end_tool() -> void:
 
 func powers_menu() -> void:
 	var entries = []
-	for e in [["People", "human"], ["Forest", "forest"], ["Animals", "animals"], ["Rain", "rain"], ["Bless", "bless"], ["Pick up", "grab"], ["Raise land", "raise"], ["Sink land", "lower"], ["Lightning", "lightning"], ["Meteor", "meteor"], ["Volcano", "volcano"]]:
+	for e in [["Tornado", "tornado"], ["People", "human"], ["Forest", "forest"], ["Animals", "animals"], ["Rain", "rain"], ["Bless", "bless"], ["Pick up", "grab"], ["Raise land", "raise"], ["Sink land", "lower"], ["Lightning", "lightning"], ["Meteor", "meteor"], ["Volcano", "volcano"]]:
 		entries.append([e[0], func(): choose(e[1])])
 	entries.append(["Next age", func():
 		panel.visible = false
@@ -804,6 +1059,10 @@ func powers_menu() -> void:
 			set_age(age + 1)
 		else:
 			show_message("They are already in the Future Age.", 3.0)])
+	entries.append(["Disasters: " + ("on" if disasters else "off"), func():
+		disasters = not disasters
+		save_game()
+		powers_menu()])
 	show_panel("God powers", entries)
 
 func go_home() -> void:
@@ -814,10 +1073,50 @@ func go_home() -> void:
 	pitch = asin(clamp(capital.y, -1.0, 1.0))
 	distance = R + 20.0
 
+func research_menu() -> void:
+	var entries = [["Auto: " + ("on" if auto_research else "off"), func():
+		auto_research = not auto_research
+		research_menu()]]
+	for id in available_techs():
+		entries.append(["%s  %d" % [TECHS[id][1], TECHS[id][2]], func():
+			if knowledge < TECHS[id][2]:
+				show_message("%s: %s. Needs %d knowledge." % [TECHS[id][1], TECHS[id][3], TECHS[id][2]], 3.0)
+			research(id)
+			research_menu()])
+	show_panel("Research: %d knowledge, %d of %d found" % [knowledge, techs.size(), TECHS.size()], entries)
+
+func set_quality(high: bool) -> void:
+	Guard.set_high_quality(high)
+	save_game()
+	get_tree().reload_current_scene.call_deferred()
+
+func inspect(screen: Vector2) -> void:
+	var best: Dictionary = {}
+	var reach = 60.0
+	for p in people:
+		var at = p.node.global_position + p.dir * 0.4
+		if camera.position.dot(p.dir) < R or camera.is_position_behind(at):
+			continue
+		var d = camera.unproject_position(at).distance_to(screen)
+		if d < reach:
+			reach = d
+			best = p
+	if best.is_empty():
+		return
+	var doing = best.job.replace("gather bush", "picking berries").replace("gather tree", "chopping wood").replace("gather rock", "mining stone").replace("idle", "resting")
+	show_panel("%s, age %d, %s" % [best.name, best.years, doing.replace("build ", "building a ")], [["Follow", func():
+		panel.visible = false
+		followed = best
+		distance = R + 11.0], ["Bless", func():
+		panel.visible = false
+		happiness = min(100.0, happiness + 3.0)
+		burst(surface(best.dir) + best.dir, Color("ffd54f"), 30, 3.0)]])
+
 func main_menu() -> void:
-	show_panel("God World", [["Neon City", func():
+	show_panel("World Lite", [["Neon City", func():
 		save_game()
-		get_tree().change_scene_to_file("res://main.tscn")], ["Sound on/off", func(): sfx.set_muted(not sfx.muted)], ["New planet", func():
+		get_tree().change_scene_to_file("res://main.tscn")], ["Sound on/off", func(): sfx.set_muted(not sfx.muted)],
+		["Graphics: " + ("High" if Guard.high_quality() else "Low"), func(): set_quality(not Guard.high_quality())], ["New planet", func():
 		show_panel("Destroy this world and make another?", [["Yes, new planet", func():
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 			get_tree().reload_current_scene()]])]])
@@ -832,11 +1131,16 @@ func _unhandled_input(e: InputEvent) -> void:
 			var start = tap_start.get(e.index)
 			touches.erase(e.index)
 			tap_start.erase(e.index)
-			if tool != "" and start != null and start[2] and start[0].distance_to(e.position) < 18.0 and clock - start[1] < 0.5:
-				use_power(e.position)
+			if start != null and start[2] and start[0].distance_to(e.position) < 18.0 and clock - start[1] < 0.5:
+				if tool != "":
+					use_power(e.position)
+				elif not panel.visible:
+					inspect(e.position)
 	elif e is InputEventScreenDrag:
 		var before = touches.duplicate()
 		touches[e.index] = e.position
+		if e.relative.length() > 3.0:
+			followed = {}
 		if touches.size() == 1:
 			var turn = 0.006 * (distance - R) / 58.0
 			yaw -= e.relative.x * turn
@@ -854,13 +1158,19 @@ func _unhandled_input(e: InputEvent) -> void:
 			distance = min(R + 110.0, distance + 4.0)
 
 func _process(delta: float) -> void:
+	delta = min(delta, 0.1)
 	clock += delta
 	if time_speed > 0.0:
 		var total = delta * time_speed
 		while total > 0.0:
-			simulate(min(total, 0.1))
-			total -= 0.1
+			simulate(min(total, 0.2))
+			total -= 0.2
+	if resources_dirty:
+		refresh_resources()
 	clouds.rotate_y(delta * 0.02)
+	if not followed.is_empty():
+		yaw = lerp_angle(yaw, atan2(followed.dir.x, followed.dir.z), min(1.0, delta * 4.0))
+		pitch = lerp(pitch, asin(clamp(followed.dir.y, -1.0, 1.0)), min(1.0, delta * 4.0))
 	var d = Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 	camera.position = camera.position.lerp(d * distance, min(1.0, delta * 10.0))
 	# tilt towards the horizon when close to the ground
@@ -872,7 +1182,14 @@ func _process(delta: float) -> void:
 	if message_time > 0.0:
 		message_time -= delta
 		message.visible = message_time > 0.0
-	stats.text = "%s\nPeople %d / %d\nFood %d   Wood %d   Stone %d\nKnowledge %d%s" % [AGES[age], people.size(), min(room(), MAX_PEOPLE), food, wood, stone, knowledge, " / %d" % AGE_KNOWLEDGE[age + 1] if age < AGES.size() - 1 else ""]
+	prayer_button.visible = prayer != "" and tool == "" and not panel.visible
+	if prayer != "":
+		prayer_button.text = "%s  (tap to answer)" % PRAYERS[prayer]
+	stats.text = "%s\nPeople %d / %d   Villages %d\nFood %d   Wood %d   Stone %d\nKnowledge %d   Happy %d%%" % [AGES[age], people.size(), min(room(), MAX_PEOPLE), villages.size(), food, wood, stone, knowledge, happiness]
+	note_timer += delta
+	if note_timer > 10.0:
+		note_timer = 0.0
+		Guard.note("playing, %d people, %d buildings" % [people.size(), buildings.size()])
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
@@ -880,23 +1197,35 @@ func _notification(what: int) -> void:
 			end_tool()
 		elif panel.visible:
 			panel.visible = false
-		else:
+		elif Guard.confirm_exit():
 			save_game()
+			Guard.clean_exit()
 			get_tree().quit()
+		else:
+			show_message("Press back again to exit.", 2.0)
 	elif what == NOTIFICATION_APPLICATION_PAUSED:
 		save_game()
+		Guard.clean_exit()
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		Guard.note("resumed")
+	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
+		Guard.clean_exit()
 
 # ---------- saving ----------
 func pack(list: Array) -> Array:
 	return list.map(func(i): return [i.get("kind", ""), i.dir.x, i.dir.y, i.dir.z, i.get("amount", 0.0)])
 
 func save_game() -> void:
+	if planet_seed == 0 and people.is_empty() and resources.is_empty():
+		return
 	var file = FileAccess.open(SAVE, FileAccess.WRITE)
 	if file == null:
 		push_warning("Could not save: %s" % error_string(FileAccess.get_open_error()))
 		return
 	file.store_string(JSON.stringify({"seed": planet_seed, "edits": edits, "food": food, "wood": wood, "stone": stone, "knowledge": knowledge, "age": age,
-		"capital": [capital.x, capital.y, capital.z], "people": pack(people), "buildings": pack(buildings), "resources": pack(resources), "animals": pack(animals)}))
+		"capital": [capital.x, capital.y, capital.z], "people": pack(people), "buildings": pack(buildings), "resources": pack(resources), "animals": pack(animals),
+		"techs": techs, "auto": auto_research, "disasters": disasters, "happiness": happiness,
+		"villages": villages.map(func(v): return [v.x, v.y, v.z]), "folk": people.map(func(p): return [p.name, p.years, p.home])}))
 
 func load_data() -> Dictionary:
 	if not FileAccess.file_exists(SAVE):
@@ -915,11 +1244,28 @@ func restore(s: Dictionary) -> void:
 	age = clampi(int(s.get("age", 0)), 0, AGES.size() - 1)
 	var c = s.get("capital", [0, 0, 0])
 	capital = Vector3(c[0], c[1], c[2])
+	for v in s.get("villages", [c] if capital != Vector3.ZERO else []):
+		villages.append(Vector3(v[0], v[1], v[2]).normalized())
+	auto_research = s.get("auto", true)
+	disasters = s.get("disasters", true)
+	happiness = s.get("happiness", 70.0)
+	techs = s.get("techs", []).filter(func(t): return TECHS.has(t))
+	for id in TECHS:
+		if TECHS[id][0] < age and id not in techs:
+			techs.append(id)
 	for r in s.get("resources", []):
 		add_resource(r[0], Vector3(r[1], r[2], r[3]).normalized(), r[4])
 	for a in s.get("animals", []):
 		add_animal(Vector3(a[1], a[2], a[3]).normalized())
 	for b in s.get("buildings", []):
 		add_building(b[0], Vector3(b[1], b[2], b[3]).normalized())
-	for p in s.get("people", []):
-		add_person(Vector3(p[1], p[2], p[3]).normalized())
+	var folk = s.get("folk", [])
+	var saved_people = s.get("people", [])
+	for i in saved_people.size():
+		var p = saved_people[i]
+		var info = folk[i] if i < folk.size() else ["", 18.0, 0]
+		var spot = Vector3(p[1], p[2], p[3]).normalized()
+		# someone saved while wading comes back at their village
+		if height(spot) < 0.15 and not villages.is_empty():
+			spot = villages[clampi(int(info[2]), 0, villages.size() - 1)]
+		add_person(spot, int(info[2]), info[0], info[1])

@@ -7,6 +7,7 @@ const World = preload("res://scripts/world.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 const God = preload("res://scripts/god.gd")
+const Guard = preload("res://scripts/guard.gd")
 
 const SAVE = "user://save.json"
 const HOME = World.HOME
@@ -86,8 +87,12 @@ var tap_start := {}
 func _ready() -> void:
 	load_game()
 	get_tree().set_quit_on_go_back(false)
+	Guard.note("opened the city")
 	world = World.new()
 	add_child(world)
+	if not Guard.high_quality():
+		world.sun.shadow_enabled = false
+		world.env.glow_enabled = false
 	sfx = Sfx.new()
 	add_child(sfx)
 	sfx.set_muted(data.muted)
@@ -919,10 +924,17 @@ func _notification(what: int) -> void:
 		elif hud and hud.panel.visible:
 			hud.close_panel()
 		else:
-			save_game()
-			get_tree().quit()
+			if Guard.confirm_exit():
+				save_game()
+				Guard.clean_exit()
+				get_tree().quit()
+			else:
+				hud.say("Press back again to exit.", 2.0)
 	elif what == NOTIFICATION_APPLICATION_PAUSED:
 		save_game()
+		Guard.clean_exit()
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		Guard.note("resumed in the city")
 
 func _unhandled_input(e: InputEvent) -> void:
 	if not playing:

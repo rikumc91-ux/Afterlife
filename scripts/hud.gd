@@ -264,7 +264,7 @@ func show_title(saved_name: String, returning: bool) -> void:
 	v.add_theme_constant_override("separation", 22)
 	centre.add_child(v)
 	var h = Label.new()
-	h.text = "AFTERLIFE"
+	h.text = "WORLD LITE"
 	h.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	h.add_theme_font_size_override("font_size", 110)
 	h.add_theme_color_override("font_color", EDGE)
@@ -272,7 +272,7 @@ func show_title(saved_name: String, returning: bool) -> void:
 	h.add_theme_constant_override("outline_size", 16)
 	v.add_child(h)
 	var sub = Label.new()
-	sub.text = "The city that wakes after midnight"
+	sub.text = "Neon City"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(sub)
 	var entry = LineEdit.new()

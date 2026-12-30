@@ -329,7 +329,7 @@ func _plaza() -> void:
 	for i in 3:
 		var r = Kit.ring(self, 1.0 + i * 0.35, 1.08 + i * 0.35, Vector3(0, 4.0 + i * 0.25, 0), [CYAN, PINK, GOLD][i])
 		spinners.append([r, Vector3(0.6 + i * 0.3, 0.4, 0.2 * i)])
-	Kit.text(self, "AFTERLIFE", Vector3(0, 6.4, 0), CYAN, 140)
+	Kit.text(self, "WORLD LITE", Vector3(0, 6.4, 0), CYAN, 140)
 
 func _apartment() -> void:
 	Kit.box(self, Vector3(11, 0.06, 11), HOME + Vector3(0, 0.04, 0), Color("6d4c41"))

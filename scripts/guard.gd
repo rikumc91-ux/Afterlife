@@ -37,8 +37,8 @@ static func clean_exit() -> void:
 static func crash_report() -> String:
 	if not FileAccess.file_exists(SESSION):
 		return ""
-	var text = "World Lite crash report\nDevice: %s\nAndroid: %s\nGPU: %s\nLast: %s\n" % [OS.get_model_name(), OS.get_version(),
-		RenderingServer.get_video_adapter_name(), FileAccess.get_file_as_string(SESSION)]
+	var text = "World Lite crash report\nDevice: %s\nAndroid: %s\nGPU: %s\nRenderer: %s\nLast: %s\n" % [OS.get_model_name(), OS.get_version(),
+		RenderingServer.get_video_adapter_name(), RenderingServer.get_current_rendering_method(), FileAccess.get_file_as_string(SESSION)]
 	var logs = DirAccess.get_files_at("user://logs") if DirAccess.dir_exists_absolute("user://logs") else PackedStringArray()
 	var old := []
 	for name in logs:

@@ -1,6 +1,7 @@
-WORLD LITE 5.0 (Godot 4.7)
+WORLD LITE 6.0 (Godot 4.7)
 
 GOD WORLD (opens first)
+Press ENTER WORLD to walk inside it.
 Press CREATE PEOPLE and tap land. They gather, build and advance from the Stone Age to the
 Future Age. Drag to spin the planet, pinch to zoom. God powers: forests, animals, rain,
 blessings, moving people, raising and sinking land, lightning, meteors, volcanoes.

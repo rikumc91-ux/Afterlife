@@ -6,6 +6,7 @@ const Hud = preload("res://scripts/hud.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 const Models = preload("res://scripts/models.gd")
 const Guard = preload("res://scripts/guard.gd")
+const Avatar = preload("res://scripts/avatar.gd")
 
 const NAMES = ["Ari", "Bo", "Cira", "Dax", "Elu", "Fen", "Gia", "Hux", "Ivo", "Juno", "Kip", "Lumi", "Moss", "Nia", "Oru", "Pim", "Quin", "Rhea", "Sol", "Tavi", "Uma", "Vex", "Wren", "Yara", "Zed"]
 # age, name, knowledge cost, what it does
@@ -69,6 +70,28 @@ var followed: Dictionary = {}
 var meshes := {}
 var resources_dirty := true
 var prayer_button: Button
+
+# walking inside the world
+var inside := false
+var hero: Node3D
+var hero_dir := Vector3.UP
+var heading := Vector3.FORWARD
+var hero_height := 0.0
+var fall := 0.0
+var flying := false
+var rise := false
+var sink := false
+var ground_zoom := 4.0
+var look_pitch := 0.3
+var move_id := -1
+var move_origin := Vector2.ZERO
+var move := Vector2.ZERO
+var stick: Control
+var enter_button: Button
+var side_menu: VBoxContainer
+var ground_bar: HBoxContainer
+var fly_bar: VBoxContainer
+var environment: Environment
 var time_speed := 1.0
 var clock := 0.0
 
@@ -251,6 +274,7 @@ func reshape(d: Vector3, radius: float, amount: float) -> void:
 
 func build_space() -> void:
 	var env = Environment.new()
+	environment = env
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color("03040d")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -935,6 +959,7 @@ func button(parent: Node, text: String, action: Callable, size := Vector2(190, 7
 	b.focus_mode = Control.FOCUS_NONE
 	b.pressed.connect(func():
 		sfx.play("click")
+		Guard.note("button " + b.text)
 		action.call())
 	parent.add_child(b)
 	return b
@@ -966,7 +991,14 @@ func build_ui() -> void:
 	root_ui.add_child(message)
 	pin(message, Control.PRESET_CENTER_TOP, Rect2(-260, 16, 520, 0))
 
+	stick = Hud.Stick.new()
+	stick.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_ui.add_child(stick)
+	stick.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	stick.visible = false
+
 	var right = VBoxContainer.new()
+	side_menu = right
 	right.add_theme_constant_override("separation", 10)
 	root_ui.add_child(right)
 	pin(right, Control.PRESET_TOP_RIGHT, Rect2(-260, 16, 240, 0))
@@ -982,6 +1014,40 @@ func build_ui() -> void:
 	prayer_button = button(root_ui, "", answer_prayer, Vector2(420, 70))
 	pin(prayer_button, Control.PRESET_BOTTOM_LEFT, Rect2(20, -96, 420, 76))
 	prayer_button.visible = false
+
+	enter_button = button(root_ui, "ENTER WORLD", toggle_inside, Vector2(280, 100))
+	enter_button.add_theme_font_size_override("font_size", 32)
+	for state in ["normal", "hover"]:
+		enter_button.add_theme_stylebox_override(state, Hud.style(Color(0.6, 0.08, 0.5, 0.95), Hud.PINK, 50, 4))
+	pin(enter_button, Control.PRESET_BOTTOM_RIGHT, Rect2(-300, -120, 280, 100))
+
+	ground_bar = HBoxContainer.new()
+	ground_bar.add_theme_constant_override("separation", 10)
+	root_ui.add_child(ground_bar)
+	pin(ground_bar, Control.PRESET_TOP_RIGHT, Rect2(-520, 16, 500, 70))
+	ground_bar.alignment = BoxContainer.ALIGNMENT_END
+	button(ground_bar, "God powers", powers_menu)
+	button(ground_bar, "Menu", main_menu, Vector2(140, 70))
+	ground_bar.visible = false
+
+	fly_bar = VBoxContainer.new()
+	fly_bar.add_theme_constant_override("separation", 10)
+	root_ui.add_child(fly_bar)
+	pin(fly_bar, Control.PRESET_BOTTOM_RIGHT, Rect2(-460, -250, 140, 230))
+	var up = button(fly_bar, "Jump", func(): pass, Vector2(140, 80))
+	up.button_down.connect(func():
+		rise = true
+		if not flying and hero_height <= 0.01:
+			fall = 5.0)
+	up.button_up.connect(func(): rise = false)
+	var down = button(fly_bar, "Down", func(): pass, Vector2(140, 70))
+	down.button_down.connect(func(): sink = true)
+	down.button_up.connect(func(): sink = false)
+	button(fly_bar, "Fly", func():
+		flying = not flying
+		fall = 0.0
+		show_message("Flying on. Hold Up or Down." if flying else "Flying off.", 2.0), Vector2(140, 70))
+	fly_bar.visible = false
 
 	tool_bar = HBoxContainer.new()
 	tool_bar.add_theme_constant_override("separation", 10)
@@ -1066,6 +1132,7 @@ func powers_menu() -> void:
 	show_panel("God powers", entries)
 
 func go_home() -> void:
+	followed = {}
 	if capital == Vector3.ZERO:
 		show_message("Create people first.", 3.0)
 		return
@@ -1095,7 +1162,7 @@ func inspect(screen: Vector2) -> void:
 	var reach = 60.0
 	for p in people:
 		var at = p.node.global_position + p.dir * 0.4
-		if camera.position.dot(p.dir) < R or camera.is_position_behind(at):
+		if (not inside and camera.position.dot(p.dir) < R) or camera.is_position_behind(at):
 			continue
 		var d = camera.unproject_position(at).distance_to(screen)
 		if d < reach:
@@ -1106,6 +1173,8 @@ func inspect(screen: Vector2) -> void:
 	var doing = best.job.replace("gather bush", "picking berries").replace("gather tree", "chopping wood").replace("gather rock", "mining stone").replace("idle", "resting")
 	show_panel("%s, age %d, %s" % [best.name, best.years, doing.replace("build ", "building a ")], [["Follow", func():
 		panel.visible = false
+		if inside:
+			toggle_inside()
 		followed = best
 		distance = R + 11.0], ["Bless", func():
 		panel.visible = false
@@ -1121,8 +1190,173 @@ func main_menu() -> void:
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE))
 			get_tree().reload_current_scene()]])]])
 
+# ---------- inside the world ----------
+func toggle_inside() -> void:
+	inside = not inside
+	followed = {}
+	move_id = -1
+	move = Vector2.ZERO
+	stick.active = false
+	stick.value = Vector2.ZERO
+	rise = false
+	sink = false
+	touches.clear()
+	if inside:
+		# step down where the camera is looking, or at the village if that is sea
+		var d = Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+		if height(d) < 0.2 and capital != Vector3.ZERO:
+			d = near_dir(capital, 3.0)
+		for attempt in 300:
+			if height(d) >= 0.2:
+				break
+			d = near_dir(d, 2.0 + attempt * 0.1)
+		hero_dir = d
+		heading = upright(d).z * -1.0
+		hero_height = 0.0
+		if hero == null:
+			hero = Avatar.new()
+			add_child(hero)
+			hero.build({"body": 3, "legs": 7, "hair": 4, "style": 2, "acc": 3})
+		show_message("You walk among them. Left side moves, right side looks, pinch for first person.", 6.0)
+	else:
+		yaw = atan2(hero_dir.x, hero_dir.z)
+		pitch = asin(clamp(hero_dir.y, -1.0, 1.0))
+		distance = R + 30.0
+		camera.fov = 55.0
+		environment.background_color = Color("03040d")
+	if hero:
+		hero.visible = inside
+	stick.visible = inside
+	side_menu.visible = not inside
+	ground_bar.visible = inside
+	fly_bar.visible = inside
+	enter_button.text = "PLANET VIEW" if inside else "ENTER WORLD"
+	clouds.visible = true
+	Guard.note("entered the world" if inside else "back to planet view")
+
+func walk(delta: float) -> void:
+	var up = hero_dir
+	heading = (heading - up * heading.dot(up)).normalized()
+	var right = heading.cross(up).normalized()
+	var input = move
+	input.x += float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A))
+	input.y += float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W))
+	input = input.limit_length(1.0)
+	var wanted = right * input.x - heading * input.y
+	var speed = (9.0 if flying else 4.0) * input.length()
+	if speed > 0.05:
+		var next = (hero_dir + wanted.normalized() * speed * delta / R).normalized()
+		# walls: homes and temples stop you unless you fly over them
+		var blocked = hero_height < 1.5 and buildings.any(func(b):
+			var reach = 1.7 if b.kind == "temple" else (1.1 if b.kind in ["house", "rocket", "well"] else 0.0)
+			return b.dir.angle_to(next) * R < reach and b.dir.angle_to(next) < b.dir.angle_to(hero_dir))
+		if not blocked:
+			hero_dir = next
+	if flying:
+		hero_height = clamp(hero_height + (float(rise) - float(sink)) * 6.0 * delta, 0.0, 25.0)
+	else:
+		hero_height += fall * delta
+		fall -= 14.0 * delta
+		if hero_height <= 0.0:
+			hero_height = 0.0
+			fall = 0.0
+	up = hero_dir
+	heading = (heading - up * heading.dot(up)).normalized()
+	var at = surface(up) + up * hero_height
+	var face = heading
+	if speed > 0.05:
+		var flat = wanted - up * wanted.dot(up)
+		if flat.length() > 0.01:
+			face = flat.normalized()
+	var target = Basis((-face).cross(up) * -1.0, up, -face).orthonormalized()
+	var turn = target.get_rotation_quaternion()
+	if hero.quaternion.angle_to(turn) < 2.8:
+		turn = hero.quaternion.slerp(turn, min(1.0, delta * 12.0))
+	hero.transform = Transform3D(Basis(turn).scaled(Vector3.ONE * 0.5), at)
+	hero.animate(delta, speed)
+
+	# camera: behind the shoulder, or through the eyes when zoomed right in
+	var first = ground_zoom < 1.0
+	hero.visible = not first
+	var eye = at + up * 0.95
+	var look = (heading * cos(look_pitch) - up * sin(look_pitch)).normalized()
+	var from = eye
+	if not first:
+		# come closer rather than clip through a wall behind you
+		for step in range(1, 13):
+			var point = eye - look * (ground_zoom * step / 12.0)
+			var d = point.normalized()
+			if point.length() - R - max(height(d), 0.0) < 2.2 and buildings.any(func(b): return b.kind != "farm" and b.kind != "fire" and b.dir.angle_to(d) * R < 0.95):
+				break
+			from = point
+	if from.length() < R + max(height(from.normalized()), 0.0) + 0.35:
+		from = from.normalized() * (R + max(height(from.normalized()), 0.0) + 0.35)
+	camera.position = from
+	camera.look_at(eye + look * 6.0, up)
+	camera.fov = 70.0
+	# daylight from the side of wherever you stand
+	sun.look_at_from_position(Vector3.ZERO, -(up + right * 0.7 + heading * 0.3).normalized(), up)
+	var high = clamp(hero_height / 25.0, 0.0, 1.0)
+	environment.background_color = Color("6db8ff").lerp(Color("0b1640"), high)
+
+func ground_input(e: InputEvent) -> void:
+	if e is InputEventScreenTouch:
+		if e.pressed:
+			touches[e.index] = e.position
+			tap_start[e.index] = [e.position, clock, touches.size() == 1]
+			if move_id == -1 and e.position.x < root_ui.size.x * 0.45:
+				move_id = e.index
+				move_origin = e.position
+				stick.active = true
+				stick.origin = e.position
+		else:
+			var start = tap_start.get(e.index)
+			touches.erase(e.index)
+			tap_start.erase(e.index)
+			if e.index == move_id:
+				move_id = -1
+				move = Vector2.ZERO
+				stick.active = false
+				stick.value = Vector2.ZERO
+			if start != null and start[0].distance_to(e.position) < 18.0 and clock - start[1] < 0.4:
+				if tool != "":
+					use_power(e.position)
+				elif not panel.visible:
+					inspect(e.position)
+	elif e is InputEventScreenDrag:
+		var before = touches.duplicate()
+		touches[e.index] = e.position
+		if e.index == move_id:
+			move = ((e.position - move_origin) / 80.0).limit_length(1.0)
+			stick.value = move
+		elif move_id == -1 and touches.size() == 2:
+			var k = touches.keys()
+			var old = before[k[0]].distance_to(before[k[1]])
+			var now = touches[k[0]].distance_to(touches[k[1]])
+			if now > 1.0:
+				ground_zoom = clamp(max(ground_zoom, 0.8) * old / now, 0.8, 10.0)
+		else:
+			heading = heading.rotated(hero_dir, -e.relative.x * 0.006)
+			look_pitch = clamp(look_pitch + e.relative.y * 0.004, -0.6, 1.2)
+
 # ---------- input and loop ----------
+func orbit(delta: float) -> void:
+	if not followed.is_empty():
+		yaw = lerp_angle(yaw, atan2(followed.dir.x, followed.dir.z), min(1.0, delta * 4.0))
+		pitch = lerp(pitch, asin(clamp(followed.dir.y, -1.0, 1.0)), min(1.0, delta * 4.0))
+	var d = Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+	camera.position = camera.position.lerp(d * distance, min(1.0, delta * 10.0))
+	# tilt towards the horizon when close to the ground
+	var near = clamp((R + 45.0 - distance) / 37.0, 0.0, 1.0)
+	var north = Vector3(-sin(yaw) * sin(pitch), cos(pitch), -cos(yaw) * sin(pitch))
+	camera.look_at(north * near * 9.0 + d * R * near, north)
+	# the sun follows the view from the side, so the visible face has day and dusk
+	sun.look_at_from_position(Vector3.ZERO, -d.rotated(Vector3.UP, 0.7 + sin(clock * 0.03) * 0.6), Vector3.UP)
+
 func _unhandled_input(e: InputEvent) -> void:
+	if inside:
+		ground_input(e)
+		return
 	if e is InputEventScreenTouch:
 		if e.pressed:
 			touches[e.index] = e.position
@@ -1168,21 +1402,17 @@ func _process(delta: float) -> void:
 	if resources_dirty:
 		refresh_resources()
 	clouds.rotate_y(delta * 0.02)
-	if not followed.is_empty():
-		yaw = lerp_angle(yaw, atan2(followed.dir.x, followed.dir.z), min(1.0, delta * 4.0))
-		pitch = lerp(pitch, asin(clamp(followed.dir.y, -1.0, 1.0)), min(1.0, delta * 4.0))
-	var d = Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
-	camera.position = camera.position.lerp(d * distance, min(1.0, delta * 10.0))
-	# tilt towards the horizon when close to the ground
-	var near = clamp((R + 45.0 - distance) / 37.0, 0.0, 1.0)
-	var north = Vector3(-sin(yaw) * sin(pitch), cos(pitch), -cos(yaw) * sin(pitch))
-	camera.look_at(north * near * 9.0 + d * R * near, north)
-	# the sun follows the view from the side, so the visible face has day and dusk
-	sun.look_at_from_position(Vector3.ZERO, -d.rotated(Vector3.UP, 0.7 + sin(clock * 0.03) * 0.6), Vector3.UP)
+	if inside:
+		walk(delta)
+		stick.queue_redraw()
+	else:
+		orbit(delta)
 	if message_time > 0.0:
 		message_time -= delta
 		message.visible = message_time > 0.0
-	prayer_button.visible = prayer != "" and tool == "" and not panel.visible
+	prayer_button.visible = prayer != "" and tool == "" and not panel.visible and not inside
+	enter_button.visible = tool == "" and not panel.visible
+	fly_bar.visible = inside and tool == "" and not panel.visible
 	if prayer != "":
 		prayer_button.text = "%s  (tap to answer)" % PRAYERS[prayer]
 	stats.text = "%s\nPeople %d / %d   Villages %d\nFood %d   Wood %d   Stone %d\nKnowledge %d   Happy %d%%" % [AGES[age], people.size(), min(room(), MAX_PEOPLE), villages.size(), food, wood, stone, knowledge, happiness]
@@ -1197,6 +1427,8 @@ func _notification(what: int) -> void:
 			end_tool()
 		elif panel.visible:
 			panel.visible = false
+		elif inside:
+			toggle_inside()
 		elif Guard.confirm_exit():
 			save_game()
 			Guard.clean_exit()

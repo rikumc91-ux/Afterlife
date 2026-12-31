@@ -88,18 +88,23 @@ jobs:
           test -s build/WorldLite.apk
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$tools/apksigner" verify --verbose build/WorldLite.apk
+          # Backup build with the OpenGL renderer, for phones where Vulkan misbehaves.
+          sed -i 's|^renderer/rendering_method.mobile=.*|renderer/rendering_method.mobile="gl_compatibility"|' project.godot
+          "$RUNNER_TEMP/godot" --headless --path . --export-debug Android build/WorldLite-backup.apk
+          test -s build/WorldLite-backup.apk
+          "$tools/apksigner" verify build/WorldLite-backup.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: WorldLite-apk
-          path: build/WorldLite.apk
+          path: build/*.apk
           if-no-files-found: error
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${GITHUB_RUN_NUMBER}" build/WorldLite.apk \
+          gh release create "build-${GITHUB_RUN_NUMBER}" build/WorldLite.apk build/WorldLite-backup.apk \
             --target "$GITHUB_SHA" --prerelease \
             --title "World Lite build ${GITHUB_RUN_NUMBER}" \
             --notes "Debug-signed APK for sideloading."
